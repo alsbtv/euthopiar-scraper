@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: euthopiar-scraper
+    runtime: python
+    plan: free
+    region: oregon
+    repo: https://github.com/alsbtv/euthopiar-scraper
+    branch: main
+    autoDeploy: yes
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.1
+      - key: DATA_DIR
+        value: /opt/render/project/src/data
+      - key: SCAN_CONCURRENCY
+        value: "20"
+      - key: SCAN_INTERVAL_SECONDS
+        value: "21600"
+      - key: AUTO_SCAN_ON_START
+        value: "1"
+      - key: BACKGROUND_SCAN_ENABLED
+        value: "1"
+      - key: DISCOVERY_ENABLED
+        value: "1"
