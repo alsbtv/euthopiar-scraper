@@ -1,0 +1,104 @@
+{
+  "providers": [
+    {
+      "provider": "anikoto",
+      "query": "one",
+      "steps": {
+        "search": {
+          "ok": true,
+          "count": 5,
+          "first": "One Off"
+        },
+        "details": {
+          "ok": true,
+          "title": "One Off"
+        },
+        "episodes": {
+          "ok": true,
+          "count": 2,
+          "first": "S01E01"
+        },
+        "links": {
+          "ok": true,
+          "count": 3,
+          "types": [
+            "embed"
+          ],
+          "sample_server": "Vidstream-2"
+        }
+      },
+      "passed": 4,
+      "total": 4,
+      "success_rate": 100.0,
+      "blocked": false,
+      "error": null
+    },
+    {
+      "provider": "animegg",
+      "query": "one",
+      "steps": {
+        "search": {
+          "ok": true,
+          "count": 5,
+          "first": "009-1"
+        },
+        "details": {
+          "ok": true,
+          "title": "009-1"
+        },
+        "episodes": {
+          "ok": true,
+          "count": 12,
+          "first": "S01E09"
+        },
+        "links": {
+          "ok": true,
+          "count": 2,
+          "types": [
+            "direct"
+          ],
+          "sample_server": "AnimeGG"
+        }
+      },
+      "passed": 4,
+      "total": 4,
+      "success_rate": 100.0,
+      "blocked": false,
+      "error": null
+    },
+    {
+      "provider": "akwam",
+      "query": "one",
+      "steps": {
+        "search": {
+          "ok": true,
+          "count": 5,
+          "first": "One of a Kind Romance"
+        },
+        "details": {
+          "ok": true,
+          "title": "One of a Kind Romance"
+        },
+        "episodes": {
+          "ok": true,
+          "count": 12,
+          "first": "S01E01"
+        },
+        "links": {
+          "ok": true,
+          "count": 1,
+          "types": [
+            "direct"
+          ],
+          "sample_server": "Akwam"
+        }
+      },
+      "passed": 4,
+      "total": 4,
+      "success_rate": 100.0,
+      "blocked": false,
+      "error": null
+    }
+  ],
+  "overall": 100.0
+}

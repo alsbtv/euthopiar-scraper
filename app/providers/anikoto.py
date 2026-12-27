@@ -1,0 +1,282 @@
+"""Anikoto production source (anikototv.bz)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+from typing import Any
+from urllib.parse import quote, urljoin, urlparse
+
+from selectolax.lexbor import LexborHTMLParser
+
+from .base import BaseProvider
+from .http import ProviderError
+
+BASE_URL = "https://anikototv.bz"
+_EP_SUFFIX = re.compile(r"/ep-(\d+(?:\.\d+)?)$", re.IGNORECASE)
+_M3U8_RE = re.compile(r"""https?://[^"'\s\\]+\.m3u8[^"'\s\\]*""", re.IGNORECASE)
+
+
+def _rc4_b64(key: str, text: str) -> str:
+    state = list(range(256))
+    j = 0
+    key_bytes = key.encode("utf-8")
+    for i in range(256):
+        j = (j + state[i] + key_bytes[i % len(key_bytes)]) % 256
+        state[i], state[j] = state[j], state[i]
+    i = j = 0
+    out = bytearray()
+    for ch in text.encode("utf-8"):
+        i = (i + 1) % 256
+        j = (j + state[i]) % 256
+        state[i], state[j] = state[j], state[i]
+        out.append(ch ^ state[(state[i] + state[j]) % 256])
+    return base64.urlsafe_b64encode(bytes(out)).decode("ascii").rstrip("=")
+
+
+def _exchange(text: str, key1: str, key2: str) -> str:
+    return "".join(key2[key1.index(ch)] if ch in key1 else ch for ch in text)
+
+
+def _b64(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def vrf_encrypt(value: str) -> str:
+    """Compute Anikoto's vrf token from an anime id or search keyword."""
+    v = value
+    v = _exchange(v, "AP6GeR8H0lwUz1", "UAz8Gwl10P6ReH")
+    v = _rc4_b64("ItFKjuWokn4ZpB", v)
+    v = _rc4_b64("fOyt97QWFB3", v)
+    v = _exchange(v, "1majSlPQd2M5", "da1l2jSmP5QM")
+    v = _exchange(v, "CPYvHj09Au3", "0jHA9CPYu3v")
+    v = v[::-1]
+    v = _rc4_b64("736y1uTJpBLUX", v)
+    v = _b64(v)
+    return quote(v, safe="")
+
+
+class AnikotoProvider(BaseProvider):
+    key = "anikoto"
+    name = "Anikoto"
+    base_url = BASE_URL
+    lang = "en"
+    media_type = "anime"
+
+    # ------------------------------------------------------------ parsing
+
+    def _parse_cards(self, tree: LexborHTMLParser, limit: int) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        nodes = tree.css("div.ani.items > div.item") or tree.css("div.item")
+        for node in nodes:
+            link = node.css_first("a.name") or node.css_first("a[href*='/watch/']")
+            if link is None:
+                continue
+            href = urljoin(self.base_url + "/", (link.attributes.get("href") or "").lstrip("/"))
+            if "/watch/" not in href:
+                continue
+            title = (link.text(strip=True) or "").strip()
+            img = node.css_first("img")
+            if not title and img is not None:
+                title = (img.attributes.get("alt") or "").strip()
+            poster = ""
+            if img is not None:
+                poster = (img.attributes.get("data-src") or img.attributes.get("src") or "").strip()
+            ref = _EP_SUFFIX.sub("", urlparse(href).path).lstrip("/")
+            if not title or not ref:
+                continue
+            items.append(self.media_item(ref, title, poster))
+            if len(items) >= limit:
+                break
+        return items
+
+    # ------------------------------------------------------------- discovery
+
+    async def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        vrf = vrf_encrypt(query) if query else ""
+        url = f"{self.base_url}/filter?keyword={quote(query)}&page=1&vrf={vrf}"
+        text, _ = await self._get(url, headers={"Referer": self.base_url + "/"})
+        return self._parse_cards(LexborHTMLParser(text), limit)
+
+    async def popular(self, limit: int = 24) -> list[dict[str, Any]]:
+        text, _ = await self._get(f"{self.base_url}/most-viewed/?page=1")
+        return self._parse_cards(LexborHTMLParser(text), limit)
+
+    async def latest(self, limit: int = 24) -> list[dict[str, Any]]:
+        text, _ = await self._get(f"{self.base_url}/latest-updated/?page=1")
+        return self._parse_cards(LexborHTMLParser(text), limit)
+
+    # --------------------------------------------------------------- details
+
+    def _anime_path(self, ref: str) -> str:
+        ref = self.strip_id(ref)
+        if ref.startswith("http"):
+            ref = urlparse(ref).path
+        ref = _EP_SUFFIX.sub("", ref.split("?")[0])
+        return ref.lstrip("/")
+
+    def _anime_id(self, tree: LexborHTMLParser) -> str:
+        for selector in ("[data-id]", "#anime-id", "[data-tip]"):
+            for node in tree.css(selector):
+                value = (node.attributes.get("data-id") if "data-id" in selector else node.attributes.get("data-tip")) or ""
+                value = value.strip()
+                if value.isdigit():
+                    return value
+        raise ProviderError("anikoto: anime id not found on the details page")
+
+    async def details(self, ref: str) -> dict[str, Any]:
+        path = self._anime_path(ref)
+        url = f"{self.base_url}/{path}"
+        text, final_url = await self._get(url)
+        tree = LexborHTMLParser(text)
+        title_node = tree.css_first("h1.title") or tree.css_first("h2.title") or tree.css_first("h1")
+        title = title_node.text(strip=True) if title_node else ""
+        if not title:
+            og = tree.css_first("meta[property='og:title']")
+            title = (og.attributes.get("content") if og else "") or path
+        desc_node = tree.css_first(".description") or tree.css_first(".synopsis") or tree.css_first("meta[name='description']")
+        description = ""
+        if desc_node is not None:
+            description = (desc_node.attributes.get("content") if desc_node.tag == "meta" else desc_node.text(strip=True)) or ""
+        genres = []
+        for node in tree.css("a[href*='/genre/']"):
+            g = node.text(strip=True)
+            if g and g not in genres:
+                genres.append(g)
+        poster = ""
+        og_image = tree.css_first("meta[property='og:image']")
+        if og_image is not None:
+            poster = og_image.attributes.get("content") or ""
+        anime_id = self._anime_id(tree)
+        return {
+            "id": self.make_id(path),
+            "source": self.key,
+            "source_name": self.name,
+            "title": title,
+            "description": description,
+            "poster": poster,
+            "genres": genres,
+            "status": "unknown",
+            "year": None,
+            "type": self.media_type,
+            "url": final_url or url,
+            "meta": {"anikoto_id": anime_id},
+        }
+
+    # -------------------------------------------------------------- episodes
+
+    async def episodes(self, ref: str) -> list[dict[str, Any]]:
+        path = self._anime_path(ref)
+        detail_url = f"{self.base_url}/{path}"
+        text, _ = await self._get(detail_url)
+        tree = LexborHTMLParser(text)
+        try:
+            anime_id = self._anime_id(tree)
+        except ProviderError:
+            return []
+        api_url = f"{self.base_url}/ajax/episode/list/{anime_id}?vrf={vrf_encrypt(anime_id)}"
+        headers = {
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Referer": detail_url,
+            "X-Requested-With": "XMLHttpRequest",
+        }
+        payload = await self._get_json(api_url, headers=headers)
+        html = payload.get("result") if isinstance(payload, dict) else ""
+        if not html:
+            return []
+        ep_tree = LexborHTMLParser(html)
+        episodes: list[dict[str, Any]] = []
+        for node in ep_tree.css("div.episodes ul > li > a"):
+            num_raw = node.attributes.get("data-num") or ""
+            title = " ".join(node.text().split())
+            try:
+                number = float(num_raw)
+            except ValueError:
+                continue
+            ep_ref = f"{path}/ep-{int(number) if number.is_integer() else number}"
+            item = self.episode_item(ep_ref, number, title=title or None, season=1)
+            item["filler"] = "filler" in (node.attributes.get("class") or "")
+            episodes.append(item)
+        episodes.sort(key=lambda e: float(e.get("number") or 0))
+        return episodes
+
+    # ----------------------------------------------------------------- links
+
+    async def links(self, episode_ref: str) -> list[dict[str, Any]]:
+        ref = self.strip_id(episode_ref)
+        if ref.startswith("http"):
+            ref = urlparse(ref).path
+        ref = ref.split("?")[0].lstrip("/")
+        match = _EP_SUFFIX.search("/" + ref)
+        if not match:
+            raise ProviderError("anikoto: episode reference must end with /ep-<number>")
+        ep_number = float(match.group(1))
+        path = self._anime_path(ref)
+        detail_url = f"{self.base_url}/{path}"
+        text, _ = await self._get(detail_url)
+        anime_id = self._anime_id(LexborHTMLParser(text))
+
+        api_headers = {
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Referer": detail_url,
+            "X-Requested-With": "XMLHttpRequest",
+        }
+        payload = await self._get_json(
+            f"{self.base_url}/ajax/episode/list/{anime_id}?vrf={vrf_encrypt(anime_id)}", headers=api_headers
+        )
+        ep_tree = LexborHTMLParser((payload or {}).get("result") or "")
+        ids = ""
+        for node in ep_tree.css("div.episodes ul > li > a"):
+            try:
+                if abs(float(node.attributes.get("data-num") or "nan") - ep_number) < 1e-6:
+                    ids = node.attributes.get("data-ids") or ""
+                    break
+            except ValueError:
+                continue
+        if not ids:
+            raise ProviderError(f"anikoto: episode {ep_number:g} not found in episode list")
+
+        episode_url = f"{detail_url}/ep-{int(ep_number) if ep_number.is_integer() else ep_number}"
+        server_headers = dict(api_headers, Referer=episode_url)
+        servers_payload = await self._get_json(f"{self.base_url}/ajax/server/list?servers={ids}", headers=server_headers)
+        server_tree = LexborHTMLParser((servers_payload or {}).get("result") or "")
+        results: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for type_node in server_tree.css("div.servers > div.type")[:2]:
+            type_label = (type_node.attributes.get("data-type") or "sub").upper()
+            for li in type_node.css("li")[:3]:
+                if "download-icon" in (li.attributes.get("class") or ""):
+                    continue
+                link_id = (li.attributes.get("data-link-id") or "").strip()
+                server_name = li.text(strip=True) or "Server"
+                if not link_id:
+                    continue
+                try:
+                    resolved = await self._get_json(
+                        f"{self.base_url}/ajax/server?get={link_id}", headers=server_headers
+                    )
+                except ProviderError:
+                    continue
+                result = (resolved or {}).get("result") if isinstance(resolved, dict) else None
+                embed_url = (result or {}).get("url") if isinstance(result, dict) else None
+                if not embed_url or embed_url in seen:
+                    continue
+                seen.add(embed_url)
+                quality = f"{type_label} {server_name}".strip()
+                # Try to extract a direct HLS link; otherwise return the embed link (WebView player).
+                if ".m3u8" in embed_url:
+                    results.append(self.link(embed_url, quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="hls"))
+                    continue
+                try:
+                    embed_text, _ = await self._get(embed_url, headers={"Referer": self.base_url + "/"})
+                    found = [u for u in _M3U8_RE.findall(embed_text) if u.startswith("http")]
+                except ProviderError:
+                    found = []
+                if found:
+                    results.append(self.link(found[0], quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="hls"))
+                else:
+                    results.append(self.link(embed_url, quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="embed"))
+        if not results:
+            raise ProviderError("anikoto: no playable servers found for this episode")
+        return results

@@ -19,9 +19,16 @@ services:
         value: "20"
       - key: SCAN_INTERVAL_SECONDS
         value: "21600"
+      # Scheduling runs in GitHub Actions (.github/workflows/schedule.yml).
       - key: AUTO_SCAN_ON_START
-        value: "1"
+        value: "0"
       - key: BACKGROUND_SCAN_ENABLED
-        value: "1"
+        value: "0"
       - key: DISCOVERY_ENABLED
         value: "1"
+      - key: PROVIDERS_ENABLED
+        value: "1"
+      # Optional secrets: add them in the Render dashboard. A missing key only
+      # disables its endpoint; it never blocks startup.
+      #   ADMIN_API_KEY, DEEPSEEK_API_KEY, TURSO_URL, TURSO_TOKEN,
+      #   IMAGE_WORKER_URL, IMAGE_SIGNING_SECRET

@@ -1,0 +1,196 @@
+"""Base class for production sources (providers)."""
+
+from __future__ import annotations
+
+import asyncio
+import difflib
+import json
+from typing import Any
+from urllib.parse import quote, urljoin, urlparse
+
+from ..normalize import format_episode_label, normalize_title, parse_season_episode, season_key
+from .http import HttpClient, ProviderBlocked, ProviderError, looks_blocked
+
+
+class BaseProvider:
+    key: str = ""
+    name: str = ""
+    base_url: str = ""
+    lang: str = "en"
+    media_type: str = "anime"
+
+    def __init__(self, http: Any | None = None, timeout: float = 15.0, base_url: str | None = None):
+        self._http = http or HttpClient(timeout=timeout)
+        self.timeout = timeout
+        if base_url:
+            self.base_url = base_url.rstrip("/")
+
+    # ------------------------------------------------------------- networking
+
+    def _http_get(self, url: str, headers: dict[str, str] | None = None) -> tuple[int, str, str]:
+        return self._http.get(url, headers=headers)
+
+    async def _get(self, url: str, headers: dict[str, str] | None = None) -> tuple[str, str]:
+        status, text, final_url = await asyncio.to_thread(self._http_get, url, headers)
+        if looks_blocked(status, text):
+            raise ProviderBlocked(f"{self.key}: blocked by anti-bot challenge (HTTP {status})")
+        if status >= 400 or status == 0:
+            raise ProviderError(f"{self.key}: HTTP {status} for {url}")
+        return text, final_url
+
+    async def _get_json(self, url: str, headers: dict[str, str] | None = None) -> Any:
+        text, _ = await self._get(url, headers)
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            raise ProviderError(f"{self.key}: invalid JSON from {url}") from exc
+
+    # ----------------------------------------------------------------- urls
+
+    def abs(self, ref: str | None) -> str:
+        ref = (ref or "").strip()
+        if not ref:
+            return self.base_url
+        if ref.startswith("http://") or ref.startswith("https://"):
+            return ref
+        return urljoin(self.base_url + "/", ref.lstrip("/"))
+
+    def make_id(self, ref: str) -> str:
+        return f"{self.key}:{ref}"
+
+    def strip_id(self, ref: str) -> str:
+        prefix = f"{self.key}:"
+        return ref[len(prefix):] if ref.startswith(prefix) else ref
+
+    def _ref_from_url(self, url: str) -> str:
+        parsed = urlparse(url)
+        return parsed.path if parsed.path else url
+
+    # -------------------------------------------------------------- interface
+
+    async def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def popular(self, limit: int = 24) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def latest(self, limit: int = 24) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def details(self, ref: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    async def episodes(self, ref: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def links(self, episode_ref: str) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    # --------------------------------------------------------------- helpers
+
+    def media_item(self, ref: str, title: str, poster: str = "", description: str = "", media_type: str | None = None) -> dict[str, Any]:
+        return {
+            "id": self.make_id(ref),
+            "source": self.key,
+            "source_name": self.name,
+            "title": title.strip(),
+            "poster": poster,
+            "description": description,
+            "type": media_type or self.media_type,
+            "url": self.abs(ref),
+            "lang": self.lang,
+        }
+
+    def episode_item(self, episode_ref: str, number: float | None, title: str = "", season: int | None = None) -> dict[str, Any]:
+        s = season_key(season)
+        label = format_episode_label(s, number)
+        return {
+            "source": self.key,
+            "number": number,
+            "season": s,
+            "title": title or f"Episode {label}",
+            "label": label,
+            "url": episode_ref if episode_ref.startswith(f"{self.key}:") else self.make_id(episode_ref),
+            "source_url": self.abs(self.strip_id(episode_ref)) if episode_ref.startswith(f"{self.key}:") else self.abs(episode_ref),
+        }
+
+    def link(self, url: str, quality: str = "", server: str = "", headers: dict[str, str] | None = None, label: str | None = None, link_type: str | None = None) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "url": url,
+            "quality": quality,
+            "label": label or quality,
+            "server": server or self.name,
+            "headers": headers or {},
+            "source": self.key,
+        }
+        if link_type:
+            data["type"] = link_type
+        return data
+
+    async def resolve(self, target: dict[str, Any]) -> list[dict[str, Any]]:
+        """Resolve provider links from an episode URL or from title/season/episode."""
+        url = (target.get("url") or "").strip()
+        if url and ":" in url and not url.startswith(("http://", "https://")):
+            owner = url.split(":", 1)[0].strip().lower()
+            if owner != self.key:
+                raise ProviderError(f"{self.key}: episode reference belongs to another source ({owner})")
+        if url:
+            url = self.strip_id(url)
+            return await self.links(url)
+
+        title = (target.get("title") or "").strip()
+        if not title:
+            raise ProviderError(f"{self.key}: no url or title given")
+        episode = target.get("episode")
+        season = target.get("season")
+        if episode is None and (target.get("url") or "").strip():
+            # Foreign episode reference with a title: fall back to title resolution.
+            url = (target.get("url") or "").strip()
+        if episode is None:
+            parsed_season, parsed_episode = parse_season_episode(title)
+            episode = parsed_episode
+            if season is None:
+                season = parsed_season
+        search_title = title
+        parsed_season, _ = parse_season_episode(title)
+        if parsed_season is not None:
+            search_title = title.split("الموسم")[0].split("Season")[0].strip() or title
+        results = await self.search(search_title, limit=10)
+        if not results:
+            raise ProviderError(f"{self.key}: no search results for '{search_title}'")
+        wanted = normalize_title(search_title)
+        best = max(
+            results,
+            key=lambda r: difflib.SequenceMatcher(None, wanted, normalize_title(r["title"])).ratio(),
+        )
+        ref = self.strip_id(best["id"])
+        eps = await self.episodes(ref)
+        if not eps:
+            raise ProviderError(f"{self.key}: no episodes for '{best['title']}'")
+        chosen = None
+        if episode is not None:
+            for ep in eps:
+                if ep.get("number") is not None and abs(float(ep["number"]) - float(episode)) < 1e-6:
+                    if season is None or season_key(season) == season_key(ep.get("season")):
+                        chosen = ep
+                        break
+        if chosen is None and episode is None:
+            chosen = eps[0]
+        if chosen is None:
+            chosen = eps[0]
+        return await self.links(self.strip_id(chosen["url"]))
+
+    async def subtitles(self, target: dict[str, Any]) -> list[dict[str, Any]]:
+        tracks: list[dict[str, Any]] = []
+        try:
+            for link in await self.resolve(target):
+                url = link["url"].lower()
+                if url.endswith(".vtt") or url.endswith(".srt"):
+                    tracks.append({"url": link["url"], "lang": "en", "label": link.get("label") or "Subtitle"})
+        except ProviderError:
+            pass
+        return tracks
+
+    def search_url(self, path: str, query: str) -> str:
+        sep = "&" if "?" in path else "?"
+        return f"{self.abs(path)}{sep}q={quote(query)}"

@@ -71,7 +71,8 @@ class Fetcher:
     1. Fresh cache -> returned directly (strong caching).
     2. curl_cffi with Chrome impersonation -> retries with exponential backoff + jitter.
     3. Challenge / blocked detection -> marks ``needs_proxy``.
-    4. Optional headless browser fallback only when enabled and installed.
+
+    There is no stealth browser: on Render Free the fetch path is curl_cffi only.
     """
 
     def __init__(
@@ -115,29 +116,6 @@ class Fetcher:
             except Exception:
                 text = ""
         return int(response.status_code), text, {str(k): str(v) for k, v in dict(response.headers).items()}
-
-    async def _browser_fetch(self, url: str) -> tuple[int, str, dict[str, str]] | None:
-        """Optional stealth browser fallback. Skipped when playwright is not installed."""
-        if not self.settings.enable_browser_fallback:
-            return None
-        try:
-            from playwright.async_api import async_playwright
-        except Exception:
-            return None
-        try:
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(headless=True)
-                context = await browser.new_context(user_agent=self.settings.user_agent, locale="en-US")
-                page = await context.new_page()
-                response = await page.goto(url, timeout=int(self.settings.timeout * 1000), wait_until="domcontentloaded")
-                await page.wait_for_timeout(1500)
-                text = await page.content()
-                status = response.status if response else 0
-                headers = dict(response.headers) if response else {}
-                await browser.close()
-                return status, text, headers
-        except Exception:
-            return None
 
     async def fetch(self, url: str, force: bool = False) -> FetchResult:
         cached = self.db.get_cache(url)
@@ -238,24 +216,6 @@ class Fetcher:
             # Non-retryable client error (404, 400, 401, ...).
             last_error = f"HTTP {status} error".strip()
             break
-
-        if self.settings.enable_browser_fallback and (needs_proxy or not last_status):
-            browser_result = await self._browser_fetch(url)
-            if browser_result:
-                status, text, resp_headers = browser_result
-                if 200 <= status < 300 and not is_challenge_response(status, text):
-                    self.db.put_cache(url, status, text, resp_headers or {})
-                    return FetchResult(
-                        url=url,
-                        ok=True,
-                        status_code=status,
-                        text=text,
-                        headers=resp_headers or {},
-                        content_type=_content_type(resp_headers or {}),
-                        attempts=attempts,
-                    )
-                needs_proxy = is_challenge_response(status, text) or needs_proxy
-                last_error = f"browser fallback failed (HTTP {status})"
 
         return FetchResult(
             url=url,

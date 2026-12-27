@@ -3,38 +3,81 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import __version__
+from .assistant import AssistantService, ServiceDisabled
 from .config import Settings
 from .db import Database, now_iso
 from .fetch import Fetcher
+from .images import ImageSigner
+from .jobs import JobManager
+from .normalize import normalize_title
+from .providers.base import ProviderBlocked, ProviderError
+from .providers.registry import PROVIDER_NAMES, build_providers
+from .resolver import Resolver
 from .scanner import Scanner
+from .schedule import ScheduleService
+from .snapshot import load_snapshot_into_db
+from .turso import TursoClient, TursoMirror
 
-
-class ScanRequest(BaseModel):
-    force: bool = Field(default=False, description="Ignore cached responses and fetch fresh copies")
-    include_discovery: bool | None = Field(
-        default=None, description="Override DISCOVERY_ENABLED for this scan"
-    )
+from .schemas import (
+    AddonsResponse,
+    AdminSyncRequest,
+    AdminSyncResponse,
+    AssistantRequest,
+    AssistantResponse,
+    HealthResponse,
+    HomeResponse,
+    ResolveRequest,
+    ResolveResponse,
+    ScanRequest,
+    ScanStartResponse,
+    ScheduleResponse,
+    SearchResponse,
+    StatsResponse,
+    SubtitlesResponse,
+    TitleDetail,
+)
 
 
 def create_app(
     settings: Settings | None = None,
     fetcher: Fetcher | None = None,
     scanner: Scanner | None = None,
+    providers: dict[str, Any] | None = None,
+    assistant: AssistantService | None = None,
+    schedule_service: ScheduleService | None = None,
+    resolver: Resolver | None = None,
+    turso: TursoMirror | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     db = Database(settings.db_path)
     fetcher = fetcher or Fetcher(db, settings)
-    scanner = scanner or Scanner(db, fetcher, settings)
+
+    if turso is None and settings.turso_enabled:
+        turso = TursoMirror(TursoClient(settings.turso_url or "", settings.turso_token or ""))
+    if scanner is None:
+        scanner = Scanner(db, fetcher, settings, turso=turso)
+    elif scanner.turso is None and turso is not None:
+        scanner.turso = turso
+
+    if providers is None:
+        providers = build_providers() if settings.providers_enabled else {}
+    signer = ImageSigner(settings)
+    resolver = resolver or Resolver(providers=providers, db=db, ttl=settings.resolver_ttl)
+    assistant = assistant or AssistantService(settings)
+    schedule_service = schedule_service or ScheduleService(settings, providers=providers)
+    jobs = JobManager(db, scanner, settings, providers=providers, turso=turso)
 
     async def _periodic_scan() -> None:
+        # Disabled by default: scheduling runs in GitHub Actions.
         while True:
             await asyncio.sleep(max(60, settings.scan_interval))
             try:
@@ -48,14 +91,26 @@ def create_app(
         app.state.fetcher = fetcher
         app.state.scanner = scanner
         app.state.settings = settings
+        app.state.providers = providers
+        app.state.resolver = resolver
+        app.state.jobs = jobs
 
-        # Mark scans left "running" by a previous process as failed.
         latest = db.get_latest_scan()
         if latest and latest.get("status") == "running":
             db.update_scan(
                 latest["id"], status="failed", finished_at=now_iso(),
                 error="interrupted by service restart",
             )
+
+        # Turso (source of truth) -> local SQLite cache (from snapshot) at startup.
+        startup: dict[str, Any] = {"turso": None, "snapshot": None}
+        if turso is not None and turso.enabled:
+            try:
+                startup["turso"] = await turso.hydrate(db)
+            except Exception as exc:
+                startup["turso"] = {"enabled": True, "hydrated": False, "error": f"{type(exc).__name__}: {exc}"}
+        startup["snapshot"] = load_snapshot_into_db(db, settings.snapshot_path)
+        app.state.startup = startup
 
         scanner.sync_seed_repos()
         tasks: list[asyncio.Task[Any]] = []
@@ -86,11 +141,39 @@ def create_app(
         title="Euthopiar Scraper",
         version=__version__,
         description=(
-            "Unified index of Stremio/Nuvio addons, Nuvio/Euthopiar JS plugins, "
-            "Aniyomi extensions and link extractors, with SQLite + FTS5 search."
+            "Unified index of Stremio/Nuvio addons, Nuvio/Euthopiar JS plugins, Aniyomi Kotlin "
+            "extensions and link extractors, plus content endpoints backed by three production "
+            "sources (Anikoto, AnimeGG, Akwam). Every indexed addon is classified as "
+            "js / kotlin / extractor / dead."
         ),
         lifespan=lifespan,
     )
+
+    # ------------------------------------------------------------ admin auth
+
+    def require_admin(request: Request) -> None:
+        if not settings.admin_api_key:
+            raise HTTPException(status_code=503, detail="admin API disabled: ADMIN_API_KEY is not set")
+        supplied = request.headers.get("x-admin-key") or ""
+        if not supplied:
+            auth = request.headers.get("authorization") or ""
+            if auth.lower().startswith("bearer "):
+                supplied = auth[7:].strip()
+        if not supplied or not hmac.compare_digest(supplied, settings.admin_api_key):
+            raise HTTPException(status_code=401, detail="invalid admin key")
+
+    # -------------------------------------------------------------- helpers
+
+    async def _provider_call(coro: Any) -> Any:
+        return await asyncio.wait_for(coro, timeout=settings.provider_timeout + 5)
+
+    def _sign_cards(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        for card in cards:
+            if card.get("poster"):
+                card["poster"] = signer.sign(card["poster"])
+        return cards
+
+    # ------------------------------------------------------------------ meta
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, Any]:
@@ -98,13 +181,16 @@ def create_app(
             "name": "euthopiar-scraper",
             "version": __version__,
             "docs": "/docs",
+            "openapi": "/openapi.json",
             "endpoints": [
                 "/health", "/stats", "/addons", "/addons/{id}", "/search",
-                "/scan", "/scan/status", "/repos", "/export",
+                "/home", "/title/{id}", "/resolve", "/subtitles", "/schedule",
+                "/assistant/chat", "/scan", "/scan/status", "/repos", "/export",
+                "/admin/jobs/sync", "/admin/jobs/health",
             ],
         }
 
-    @app.get("/health")
+    @app.get("/health", response_model=HealthResponse)
     def health(request: Request) -> dict[str, Any]:
         db_ok = True
         try:
@@ -120,17 +206,22 @@ def create_app(
             "scan_running": scanner.is_running(),
         }
 
-    @app.get("/stats")
+    @app.get("/stats", response_model=StatsResponse)
     def stats() -> dict[str, Any]:
         data = db.stats()
         data["scan_running"] = scanner.is_running()
-        data["progress_percent"] = scanner.scan_progress()["scan"].get("progress_percent", 0.0) if data.get("latest_scan") else 0.0
+        data["classifications"] = db.classification_counts()
+        progress = scanner.scan_progress()
+        data["progress_percent"] = progress["scan"].get("progress_percent", 0.0) if progress.get("scan") else 0.0
         return data
 
-    @app.get("/addons")
+    # -------------------------------------------------------------- registry
+
+    @app.get("/addons", response_model=AddonsResponse)
     def addons(
         kind: str | None = Query(default=None, description="stremio | js_scraper | aniyomi | extractor"),
         status: str | None = Query(default=None, description="ok | failed | proxy_required"),
+        classification: str | None = Query(default=None, description="js | kotlin | extractor | dead"),
         repo: str | None = Query(default=None, description="Exact repository URL"),
         q: str | None = Query(default=None, description="Substring filter on name/description/id"),
         limit: int = Query(default=50, ge=1, le=500),
@@ -141,6 +232,12 @@ def create_app(
             kind=kind, status=status, repo_url=repo, q=q, limit=limit, offset=offset,
             include_raw=include_raw,
         )
+        if classification:
+            items = [i for i in items if i.get("classification") == classification]
+            total = len(items)
+        for item in items:
+            if item.get("logo"):
+                item["logo"] = signer.sign(item["logo"])
         return {"total": total, "limit": limit, "offset": offset, "items": items}
 
     @app.get("/addons/{item_id}")
@@ -148,20 +245,235 @@ def create_app(
         item = db.get_item(item_id)
         if not item:
             raise HTTPException(status_code=404, detail="Addon not found")
+        if item.get("logo"):
+            item["logo"] = signer.sign(item["logo"])
         return item
 
-    @app.get("/search")
-    def search(
+    # ------------------------------------------------------- content contract
+
+    @app.get("/home", response_model=HomeResponse)
+    async def home(
+        provider_list: str | None = Query(default=None, alias="providers", description="Comma-separated provider keys"),
+        limit: int = Query(default=12, ge=1, le=50),
+    ) -> dict[str, Any]:
+        requested = [p.strip().lower() for p in provider_list.split(",")] if provider_list else list(providers_order(provider_list))
+        selected = [name for name in requested if name in providers]
+        statuses: dict[str, dict[str, Any]] = {}
+        popular: list[dict[str, Any]] = []
+        latest: list[dict[str, Any]] = []
+
+        async def _run(name: str, kind: str) -> list[dict[str, Any]]:
+            provider = providers[name]
+            try:
+                coro = provider.popular(limit=limit) if kind == "popular" else provider.latest(limit=limit)
+                rows = await _provider_call(coro)
+                statuses.setdefault(name, {"provider": name, "ok": True, "count": len(rows), "error": None})
+                return list(rows or [])
+            except Exception as exc:
+                entry = statuses.setdefault(name, {"provider": name, "ok": False, "count": 0, "error": None})
+                entry["ok"] = entry["ok"] and False
+                if not entry.get("error"):
+                    entry["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+                return []
+
+        tasks = []
+        for name in selected:
+            tasks.append(("popular", name, asyncio.create_task(_run(name, "popular"))))
+            tasks.append(("latest", name, asyncio.create_task(_run(name, "latest"))))
+        for kind, name, task in tasks:
+            rows = await task
+            target = popular if kind == "popular" else latest
+            for row in rows:
+                row = dict(row)
+                row["section"] = kind
+                target.append(row)
+
+        # De-duplicate by id, keep order.
+        def _dedupe(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            seen: set[str] = set()
+            out = []
+            for row in rows:
+                if row["id"] in seen:
+                    continue
+                seen.add(row["id"])
+                out.append(row)
+            return out[: max(limit, 20)]
+
+        popular = _sign_cards(_dedupe(popular))
+        latest = _sign_cards(_dedupe(latest))
+        sections = [
+            {"id": "popular", "title": "الأكثر مشاهدة", "items": popular},
+            {"id": "latest", "title": "أحدث الإضافات", "items": latest},
+        ]
+
+        # Registry section from the classified addon index.
+        _, registry_items = db.list_items(limit=limit, offset=0)
+        registry_cards = [
+            {
+                "id": f"index:{item['id']}",
+                "source": "index",
+                "source_name": "فهرس الإضافات",
+                "title": item["name"],
+                "poster": signer.sign(item.get("logo") or None),
+                "description": item.get("description") or "",
+                "type": item.get("kind") or "addon",
+                "url": f"/addons/{item['id']}",
+                "lang": item.get("lang") or "",
+                "classification": item.get("classification") or "",
+            }
+            for item in registry_items
+        ]
+        sections.append({"id": "index", "title": "من فهرس الإضافات", "items": registry_cards})
+        return {
+            "sections": sections,
+            "providers_status": [statuses[name] for name in selected],
+            "generated_at": now_iso(),
+        }
+
+    def providers_order(raw: str | None) -> list[str]:
+        order = list(PROVIDER_NAMES)
+        if raw:
+            chosen = [p.strip().lower() for p in raw.split(",") if p.strip()]
+            for name in chosen:
+                if name in providers and name not in order:
+                    order.append(name)
+        return [name for name in order if name in providers]
+
+    @app.get("/title/{title_id:path}", response_model=TitleDetail)
+    async def title_detail(title_id: str) -> dict[str, Any]:
+        key, _, ref = title_id.partition(":")
+        if not ref or key not in providers:
+            raise HTTPException(status_code=404, detail=f"unknown title source: {key or title_id}")
+        provider = providers[key]
+        try:
+            details, episodes = await asyncio.gather(
+                _provider_call(provider.details(ref)),
+                _provider_call(provider.episodes(ref)),
+            )
+        except ProviderBlocked as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        except ProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        except asyncio.TimeoutError:
+            raise HTTPException(status_code=504, detail=f"{key}: provider timed out")
+        details = dict(details)
+        details["poster"] = signer.sign(details.get("poster") or None)
+        details["episodes"] = episodes
+        return details
+
+    @app.get("/search", response_model=SearchResponse)
+    async def search(
         q: str = Query(..., min_length=1, max_length=200),
-        kind: str | None = Query(default=None),
-        status: str | None = Query(default=None),
+        kind: str | None = Query(default=None, description="Registry filter for indexed addons"),
+        status: str | None = Query(default=None, description="Registry filter for indexed addons"),
+        providers_filter: str | None = Query(default=None, alias="providers", description="Comma-separated sources"),
+        include_index: bool = Query(default=True, description="Also search the indexed addon registry"),
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
-        total, items = db.search(q=q, limit=limit, offset=offset, kind=kind, status=status)
-        return {"query": q, "total": total, "limit": limit, "offset": offset, "items": items}
+        selected = providers_order(providers_filter)
+        statuses: dict[str, dict[str, Any]] = {}
+        results: list[dict[str, Any]] = []
 
-    @app.post("/scan", status_code=202)
+        async def _run(name: str) -> list[dict[str, Any]]:
+            try:
+                rows = await _provider_call(providers[name].search(q, limit=limit))
+                statuses[name] = {"provider": name, "ok": True, "count": len(rows), "error": None}
+                return list(rows or [])
+            except Exception as exc:
+                statuses[name] = {"provider": name, "ok": False, "count": 0, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+                return []
+
+        groups = await asyncio.gather(*(_run(name) for name in selected)) if selected else []
+        for group in groups:
+            results.extend(group)
+        results = _sign_cards(results)
+
+        total = 0
+        index_items: list[dict[str, Any]] = []
+        if include_index:
+            total, index_items = db.search(q=q, limit=limit, offset=offset, kind=kind, status=status)
+            for item in index_items:
+                if item.get("logo"):
+                    item["logo"] = signer.sign(item["logo"])
+
+        return {
+            "query": q,
+            "results": results,
+            "results_total": len(results),
+            "providers_status": [statuses[name] for name in selected],
+            "total": total,
+            "items": index_items,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    @app.post("/resolve", response_model=ResolveResponse)
+    async def resolve(payload: ResolveRequest) -> dict[str, Any]:
+        request = payload.model_dump(exclude_none=True)
+        result = await resolver.resolve(request)
+        for attempt in result.get("attempts") or []:
+            if attempt.get("provider") and attempt["provider"] not in providers:
+                attempt["provider"] = str(attempt["provider"])[:40]
+        return result
+
+    @app.get("/subtitles", response_model=SubtitlesResponse)
+    async def subtitles(
+        source: str | None = Query(default=None, description="anikoto | animegg | akwam"),
+        url: str | None = Query(default=None, description="Episode reference"),
+        title: str | None = Query(default=None),
+        season: int | None = Query(default=None),
+        episode: float | None = Query(default=None),
+    ) -> dict[str, Any]:
+        if not (url or title):
+            raise HTTPException(status_code=422, detail="provide 'url' or 'title'")
+        names = [source.strip().lower()] if source else list(providers.keys())
+        unknown = [n for n in names if n not in providers]
+        if unknown:
+            raise HTTPException(status_code=404, detail=f"unknown source: {unknown[0]}")
+        target = {"url": url, "title": title, "season": season, "episode": episode}
+        by_source: dict[str, list[dict[str, Any]]] = {}
+        errors: dict[str, str] = {}
+
+        async def _run(name: str) -> None:
+            try:
+                tracks = await _provider_call(providers[name].subtitles(target))
+                by_source[name] = [dict(t, source=t.get("source") or name) for t in (tracks or [])]
+            except Exception as exc:
+                by_source[name] = []
+                errors[name] = f"{type(exc).__name__}: {str(exc)[:160]}"
+
+        await asyncio.gather(*(_run(name) for name in names))
+        tracks = [t for name in names for t in by_source.get(name, [])]
+        note = ""
+        if not tracks:
+            note = "no external subtitle tracks exposed by these sources"
+        if errors:
+            note = (note + "; " if note else "") + "errors: " + ", ".join(f"{k}: {v}" for k, v in errors.items())
+        return {"tracks": tracks, "by_source": by_source, "note": note}
+
+    @app.get("/schedule", response_model=ScheduleResponse)
+    async def schedule(
+        days: int = Query(default=7, ge=1, le=14),
+        refresh: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return await schedule_service.get_schedule(days=days, refresh=refresh)
+
+    @app.post("/assistant/chat", response_model=AssistantResponse)
+    async def assistant_chat(payload: AssistantRequest) -> dict[str, Any]:
+        if not assistant.enabled:
+            raise HTTPException(status_code=503, detail="assistant disabled: DEEPSEEK_API_KEY is not set")
+        history = [turn.model_dump() for turn in payload.history]
+        try:
+            return await assistant.chat(payload.message, history)
+        except ServiceDisabled as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"assistant error: {str(exc)[:160]}")
+
+    # ---------------------------------------------------------------- scanning
+
+    @app.post("/scan", status_code=202, response_model=ScanStartResponse)
     async def start_scan(payload: ScanRequest | None = None) -> JSONResponse:
         payload = payload or ScanRequest()
         result = await scanner.start_scan(
@@ -195,6 +507,17 @@ def create_app(
     @app.get("/export")
     def export() -> dict[str, Any]:
         return db.export_data()
+
+    # ------------------------------------------------------------------ admin
+
+    @app.post("/admin/jobs/sync", response_model=AdminSyncResponse, dependencies=[Depends(require_admin)])
+    async def admin_sync(payload: AdminSyncRequest | None = None) -> dict[str, Any]:
+        payload = payload or AdminSyncRequest()
+        return await jobs.sync(force=payload.force, include_discovery=payload.include_discovery)
+
+    @app.get("/admin/jobs/health", dependencies=[Depends(require_admin)])
+    def admin_health() -> dict[str, Any]:
+        return jobs.health()
 
     return app
 

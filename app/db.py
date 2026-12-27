@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from .classify import classify_item
 from .models import ParsedItem
 
 SCHEMA = """
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS items (
     error TEXT,
     filename TEXT NOT NULL DEFAULT '',
     lang TEXT NOT NULL DEFAULT '',
+    classification TEXT NOT NULL DEFAULT '',
     raw TEXT NOT NULL DEFAULT '{}',
     first_seen TEXT NOT NULL,
     last_seen TEXT NOT NULL,
@@ -99,6 +101,31 @@ CREATE TABLE IF NOT EXISTS http_cache (
     etag TEXT,
     last_modified TEXT,
     fetched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS resolver_cache (
+    key TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS resolve_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    input TEXT NOT NULL,
+    ok INTEGER NOT NULL DEFAULT 0,
+    source TEXT,
+    quality TEXT,
+    link_type TEXT,
+    attempts TEXT NOT NULL DEFAULT '[]',
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_resolve_log_created ON resolve_log(created_at);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 """
 
@@ -145,7 +172,17 @@ class Database:
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(SCHEMA)
+            self._migrate()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(items)").fetchall()}
+        if "classification" not in cols:
+            self._conn.execute("ALTER TABLE items ADD COLUMN classification TEXT NOT NULL DEFAULT ''")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_items_classification ON items(classification)")
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_items_classification ON items(classification)"
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -262,9 +299,9 @@ class Database:
                     """INSERT INTO items (
                            id, repo_id, repo_url, kind, addon_id, name, description, version, author,
                            logo, homepage, types, catalogs, sources, resources, meta, stream_support,
-                           catalog_count, source_count, status, error, filename, lang, raw,
+                           catalog_count, source_count, status, error, filename, lang, classification, raw,
                            first_seen, last_seen, updated_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(id) DO UPDATE SET
                            repo_id=excluded.repo_id,
                            repo_url=excluded.repo_url,
@@ -288,6 +325,7 @@ class Database:
                            error=excluded.error,
                            filename=excluded.filename,
                            lang=excluded.lang,
+                           classification=excluded.classification,
                            raw=excluded.raw,
                            last_seen=excluded.last_seen,
                            updated_at=excluded.updated_at""",
@@ -315,6 +353,17 @@ class Database:
                         error,
                         item.filename,
                         item.lang,
+                        classify_item(
+                            {
+                                "kind": item.kind,
+                                "addon_id": item.addon_id,
+                                "name": item.name,
+                                "filename": item.filename,
+                                "description": item.description,
+                                "meta": item.meta,
+                            },
+                            {"status": "ok"},
+                        )["classification"],
                         json.dumps(item.raw, ensure_ascii=False),
                         now,
                         now,
@@ -473,6 +522,112 @@ class Database:
 
         # Fallback: substring match (also helps with partial Arabic words).
         return self.list_items(q=q.strip(), limit=limit, offset=offset, kind=kind, status=status)
+
+    # ------------------------------------------------------------ classification
+
+    def set_item_classification(self, item_id: str, classification: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE items SET classification = ?, updated_at = ? WHERE id = ?",
+                (classification, now_iso(), item_id),
+            )
+            self._conn.commit()
+
+    def classification_counts(self) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT CASE WHEN classification = '' THEN 'unclassified' ELSE classification END AS c, COUNT(*) AS n FROM items GROUP BY c"
+            ).fetchall()
+        return {r["c"]: r["n"] for r in rows}
+
+    # ------------------------------------------------------------ resolver cache
+
+    def get_resolver_cache(self, key: str, now: float) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload, expires_at FROM resolver_cache WHERE key = ?", (key,)
+            ).fetchone()
+        if not row or row["expires_at"] <= now:
+            return None
+        try:
+            payload = json.loads(row["payload"])
+        except ValueError:
+            return None
+        payload["expires_at"] = row["expires_at"]
+        return payload
+
+    def put_resolver_cache(self, key: str, payload: dict[str, Any], expires_at: float) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO resolver_cache (key, payload, expires_at, created_at) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(key) DO UPDATE SET payload=excluded.payload, expires_at=excluded.expires_at, created_at=excluded.created_at""",
+                (key, json.dumps(payload, ensure_ascii=False), expires_at, now_iso()),
+            )
+            self._conn.commit()
+
+    def purge_resolver_cache(self, now: float) -> int:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM resolver_cache WHERE expires_at <= ?", (now,))
+            self._conn.commit()
+        return cur.rowcount
+
+    def add_resolve_log(
+        self,
+        input_data: dict[str, Any],
+        attempts: list[dict[str, Any]],
+        ok: bool,
+        source: str | None = None,
+        quality: str | None = None,
+        link_type: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO resolve_log (created_at, input, ok, source, quality, link_type, attempts, error)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    now_iso(),
+                    json.dumps(input_data, ensure_ascii=False),
+                    1 if ok else 0,
+                    source,
+                    quality,
+                    link_type,
+                    json.dumps(attempts, ensure_ascii=False),
+                    error,
+                ),
+            )
+            self._conn.commit()
+
+    def resolve_log_summary(self, limit: int = 20) -> dict[str, Any]:
+        with self._lock:
+            total = self._conn.execute("SELECT COUNT(*) FROM resolve_log").fetchone()[0]
+            failed = self._conn.execute("SELECT COUNT(*) FROM resolve_log WHERE ok = 0").fetchone()[0]
+            rows = self._conn.execute(
+                "SELECT * FROM resolve_log ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        out = []
+        for row in rows:
+            data = dict(row)
+            data["input"] = _json_loads(data.get("input"), {})
+            data["attempts"] = _json_loads(data.get("attempts"), [])
+            data["ok"] = bool(data["ok"])
+            out.append(data)
+        return {"total": total, "failed": failed, "recent": out}
+
+    # ------------------------------------------------------------------ meta
+
+    def get_meta(self, key: str, default: str | None = None) -> str | None:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+            self._conn.commit()
 
     # ------------------------------------------------------------------ scans
 

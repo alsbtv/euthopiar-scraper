@@ -27,6 +27,7 @@ def _bool(name: str, default: bool) -> bool:
 
 
 DEFAULT_SOURCES_PATH = Path(__file__).resolve().parent / "data" / "sources.json"
+DEFAULT_SNAPSHOT_PATH = Path(__file__).resolve().parent / "data" / "snapshot.json.gz"
 
 
 @dataclass
@@ -39,6 +40,9 @@ class Settings:
     sources_path: Path = field(
         default_factory=lambda: Path(os.getenv("SOURCES_PATH", str(DEFAULT_SOURCES_PATH)))
     )
+    snapshot_path: Path = field(
+        default_factory=lambda: Path(os.getenv("SNAPSHOT_PATH", str(DEFAULT_SNAPSHOT_PATH)))
+    )
 
     # Cache & network
     cache_ttl: int = field(default_factory=lambda: _int("CACHE_TTL_SECONDS", 6 * 3600))
@@ -47,24 +51,21 @@ class Settings:
     backoff_base: float = field(default_factory=lambda: _float("BACKOFF_BASE_SECONDS", 1.0))
     impersonate: str = field(default_factory=lambda: os.getenv("CURL_IMPERSONATE", "chrome"))
     proxy: str | None = field(default_factory=lambda: os.getenv("SCRAPER_PROXY") or None)
-    enable_browser_fallback: bool = field(
-        default_factory=lambda: _bool("ENABLE_BROWSER_FALLBACK", False)
-    )
     user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     )
 
-    # Scan behaviour
+    # Scan behaviour. Server cron is disabled by default: scheduling runs in GitHub Actions.
     concurrency: int = field(
         default_factory=lambda: max(1, min(50, _int("SCAN_CONCURRENCY", 20)))
     )
     scan_interval: int = field(default_factory=lambda: _int("SCAN_INTERVAL_SECONDS", 6 * 3600))
     background_scan: bool = field(
-        default_factory=lambda: _bool("BACKGROUND_SCAN_ENABLED", True)
+        default_factory=lambda: _bool("BACKGROUND_SCAN_ENABLED", False)
     )
     auto_scan_on_start: bool = field(
-        default_factory=lambda: _bool("AUTO_SCAN_ON_START", True)
+        default_factory=lambda: _bool("AUTO_SCAN_ON_START", False)
     )
     discovery_enabled: bool = field(
         default_factory=lambda: _bool("DISCOVERY_ENABLED", True)
@@ -73,6 +74,45 @@ class Settings:
         default_factory=lambda: _int("MAX_DISCOVERED_REPOS", 3000)
     )
 
+    # Admin / secrets (all optional; a missing key only disables its endpoint)
+    admin_api_key: str | None = field(default_factory=lambda: os.getenv("ADMIN_API_KEY") or None)
+    deepseek_api_key: str | None = field(default_factory=lambda: os.getenv("DEEPSEEK_API_KEY") or None)
+    deepseek_base_url: str = field(
+        default_factory=lambda: os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
+    )
+    deepseek_model: str = field(default_factory=lambda: os.getenv("DEEPSEEK_MODEL", "deepseek-chat"))
+
+    # Turso (source of truth when both are set; local SQLite stays as cache)
+    turso_url: str | None = field(default_factory=lambda: os.getenv("TURSO_URL") or None)
+    turso_token: str | None = field(default_factory=lambda: os.getenv("TURSO_TOKEN") or None)
+
+    # Cloudflare Worker signed images (Render never serves images)
+    image_worker_url: str | None = field(
+        default_factory=lambda: (os.getenv("IMAGE_WORKER_URL") or "").rstrip("/") or None
+    )
+    image_signing_secret: str | None = field(
+        default_factory=lambda: os.getenv("IMAGE_SIGNING_SECRET") or None
+    )
+    image_url_ttl: int = field(default_factory=lambda: _int("IMAGE_URL_TTL_SECONDS", 6 * 3600))
+
+    # Production sources & resolver
+    providers_enabled: bool = field(default_factory=lambda: _bool("PROVIDERS_ENABLED", True))
+    provider_timeout: float = field(default_factory=lambda: _float("PROVIDER_TIMEOUT_SECONDS", 15.0))
+    resolver_ttl: int = field(default_factory=lambda: _int("RESOLVER_TTL_SECONDS", 600))
+    schedule_ttl: int = field(default_factory=lambda: _int("SCHEDULE_TTL_SECONDS", 3600))
+
+    @property
+    def turso_enabled(self) -> bool:
+        return bool(self.turso_url and self.turso_token)
+
+    @property
+    def assistant_enabled(self) -> bool:
+        return bool(self.deepseek_api_key)
+
+    @property
+    def images_enabled(self) -> bool:
+        return bool(self.image_worker_url and self.image_signing_secret)
+
     def __post_init__(self) -> None:
         self.data_dir = Path(self.data_dir)
         self.db_path = Path(self.db_path) if self.db_path else self.data_dir / "scraper.db"
@@ -80,6 +120,7 @@ class Settings:
             Path(self.export_path) if self.export_path else self.data_dir / "index.json"
         )
         self.sources_path = Path(self.sources_path)
+        self.snapshot_path = Path(self.snapshot_path)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.export_path.parent.mkdir(parents=True, exist_ok=True)

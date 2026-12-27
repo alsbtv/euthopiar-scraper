@@ -54,8 +54,10 @@ def make_settings(tmp_path: Path):
         defaults = dict(
             data_dir=tmp_path / "data",
             sources_path=sources_path,
+            snapshot_path=tmp_path / "no-snapshot.json.gz",
             background_scan=False,
             auto_scan_on_start=False,
+            providers_enabled=False,
             max_retries=1,
             backoff_base=0.0,
             concurrency=4,

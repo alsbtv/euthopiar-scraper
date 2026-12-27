@@ -25,10 +25,11 @@ def new_scan_id() -> str:
 
 
 class Scanner:
-    def __init__(self, db: Database, fetcher: Fetcher, settings: Settings):
+    def __init__(self, db: Database, fetcher: Fetcher, settings: Settings, turso: Any | None = None):
         self.db = db
         self.fetcher = fetcher
         self.settings = settings
+        self.turso = turso
         self._task: asyncio.Task[Any] | None = None
         self._current_scan_id: str | None = None
 
@@ -282,6 +283,12 @@ class Scanner:
                 discovered=discovered,
             )
             self.export_index()
+            if self.turso is not None and getattr(self.turso, "enabled", False):
+                try:
+                    await self.turso.push(self.db)
+                    self.db.set_meta("last_push_at", now_iso())
+                except Exception as exc:  # Turso is optional: keep local index working
+                    self.db.set_meta("last_turso_error", f"{type(exc).__name__}: {exc}")
         except asyncio.CancelledError:
             self.db.update_scan(
                 scan_id, status="cancelled", finished_at=now_iso(), error="cancelled",
