@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "description": "Seed repositories and discovery directories for Euthopiar Scraper. Derived addon URLs are only taken from fetched documents.",
+  "sources": [
+    {"url": "https://raw.githubusercontent.com/TheARCreactorGUY/Plugins/main/manifest.json", "kind": "js_repo", "name": "Euthopiar Official Plugins", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/main/manifest.json", "kind": "js_repo", "name": "Nuvio All-in-One (D3adlyRocket)", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/phisher98/phisher-nuvio-providers/main/manifest.json", "kind": "js_repo", "name": "Phisher Nuvio Providers", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/yoruix/nuvio-providers/main/manifest.json", "kind": "js_repo", "name": "Yoru Nuvio Providers", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/michat88/nuvio-providers/main/manifest.json", "kind": "js_repo", "name": "Michat88 Nuvio Providers", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/mooncrown04/nuviotr/main/manifest.json", "kind": "js_repo", "name": "MoonCrown Nuvio TR", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/Abinanthankv/NuvioRepo/master/manifest.json", "kind": "js_repo", "name": "Spidey Nuvio Repo", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/Gowaru/gowaru-nuvio-providers/main/manifest.json", "kind": "js_repo", "name": "Gowaru French Providers", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/D3adlyRocket/Anime-Nuvio/main/manifest.json", "kind": "js_repo", "name": "Nuvio All Anime", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/D3adlyRocket/Hindi-Nuvio/main/manifest.json", "kind": "js_repo", "name": "Nuvio All Hindi", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/D3adlyRocket/Nuvio-TV/main/manifest.json", "kind": "js_repo", "name": "Nuvio TV", "category": "js_repo"},
+    {"url": "https://raw.githubusercontent.com/D3adlyRocket/ShowboxTV/main/manifest.json", "kind": "js_repo", "name": "Showbox Private", "category": "js_repo"},
+
+    {"url": "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json", "kind": "aniyomi_index", "name": "Yuzono Aniyomi Repo", "category": "aniyomi"},
+    {"url": "https://raw.githubusercontent.com/aniyomiorg/aniyomi-extensions/repo/index.min.json", "kind": "aniyomi_index", "name": "Aniyomi Official Extensions", "category": "aniyomi"},
+    {"url": "https://raw.githubusercontent.com/salmanbappi/extensions-repo/main/index.min.json", "kind": "aniyomi_index", "name": "Salmanbappi Aniyomi Repo", "category": "aniyomi"},
+    {"url": "https://raw.githubusercontent.com/Kholbi/aniyomi-extensions-revived/repo/index.min.json", "kind": "aniyomi_index", "name": "Kholbi Aniyomi Revived", "category": "aniyomi"},
+    {"url": "https://raw.githubusercontent.com/punpunsx/aniyomi-extensions/repo/index.min.json", "kind": "aniyomi_index", "name": "Punpunsx Aniyomi Repo", "category": "aniyomi"},
+    {"url": "https://raw.githubusercontent.com/Claudemirovsky/cursedyomi-extensions/repo/index.min.json", "kind": "aniyomi_index", "name": "Claudemirovsky Cursedyomi (PT/TR)", "category": "aniyomi"},
+    {"url": "https://raw.githubusercontent.com/Confused-Creature-180/aniyomi-extensions/repo/index.min.json", "kind": "aniyomi_index", "name": "Confused-Creature Aniyomi", "category": "aniyomi"},
+    {"url": "https://raw.githubusercontent.com/msrofficial/anime-repo/repo/index.min.json", "kind": "aniyomi_index", "name": "MSR Anime Repo", "category": "aniyomi"},
+    {"url": "https://raw.githubusercontent.com/Secozzi/aniyomi-extensions/repo/index.min.json", "kind": "aniyomi_index", "name": "Secozzi Aniyomi", "category": "aniyomi"},
+    {"url": "https://codeberg.org/Kohi-den/extensions/raw/branch/main/index.min.json", "kind": "aniyomi_index", "name": "Kohi-den Extensions", "category": "aniyomi"},
+    {"url": "https://codeberg.org/hollow/aniyomi-extensions-fr/raw/branch/main/index.min.json", "kind": "aniyomi_index", "name": "Hollow Aniyomi FR", "category": "aniyomi"},
+
+    {"url": "https://v3-cinemeta.strem.io/manifest.json", "kind": "stremio_manifest", "name": "Cinemeta", "category": "stremio"},
+    {"url": "https://torrentio.strem.fun/manifest.json", "kind": "stremio_manifest", "name": "Torrentio", "category": "stremio"},
+    {"url": "https://opensubtitles-v3.strem.io/manifest.json", "kind": "stremio_manifest", "name": "OpenSubtitles v3", "category": "stremio"},
+    {"url": "https://catalog.nuvio.tv/manifest.json", "kind": "stremio_manifest", "name": "Nuvio Catalog", "category": "nuvio"},
+    {"url": "https://comet.elfhosted.com/manifest.json", "kind": "stremio_manifest", "name": "Comet", "category": "stremio"},
+    {"url": "https://mediafusion.elfhosted.com/manifest.json", "kind": "stremio_manifest", "name": "MediaFusion", "category": "stremio"},
+    {"url": "https://aiostreams.elfhosted.com/manifest.json", "kind": "stremio_manifest", "name": "AIOStreams", "category": "stremio"},
+    {"url": "https://thepiratebay-plus.strem.fun/manifest.json", "kind": "stremio_manifest", "name": "ThePirateBay+", "category": "stremio"},
+    {"url": "https://watchhub.strem.io/manifest.json", "kind": "stremio_manifest", "name": "WatchHub", "category": "stremio"},
+
+    {"url": "https://huggingface.co/datasets/andrei19931/stremio-addons-directory-metadata/raw/main/stremio-addons.csv", "kind": "stremio_csv", "name": "Stremio Addons Directory CSV", "category": "directory", "role": "discovery"},
+    {"url": "https://raw.githubusercontent.com/schklom/tachi-ani-yomi-mihon-repos/main/README.md", "kind": "link_list", "name": "Aniyomi Repos List (schklom)", "category": "directory", "role": "discovery"},
+    {"url": "https://troypoint.com/best-nuvio-plugins-repositories", "kind": "html_directory", "name": "Nuvio Repos Guide (TROYPOINT)", "category": "directory", "role": "discovery"},
+    {"url": "https://everythingmoe.com/post/aniyomirepo.html", "kind": "html_directory", "name": "Aniyomi Repo Guide (EverythingMoe)", "category": "directory", "role": "discovery"},
+    {"url": "https://raw.githubusercontent.com/ish4ra/stremio-addons-list/main/README.md", "kind": "link_list", "name": "Stremio Addons List (ish4ra)", "category": "directory", "role": "discovery"}
+  ]
+}
