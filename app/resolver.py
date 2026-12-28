@@ -377,7 +377,7 @@ class Resolver:
             remaining = 15.0 - (time.monotonic() - started_at)
             if remaining <= 0.1:
                 return [], {"stage": "provider", "provider": name, "ok": False, "error": "resolve timed out after 15s"}
-            timeout = min(8.0, remaining)
+            timeout = min(6.0, remaining)
             try:
                 return await asyncio.wait_for(self._collect(name, request), timeout=timeout)
             except asyncio.TimeoutError:
@@ -405,7 +405,7 @@ class Resolver:
                 try:
                     content_type, bps, is_video = await asyncio.wait_for(
                         asyncio.to_thread(_probe_source, candidate.url, candidate.headers),
-                        timeout=min(5.0, remaining),
+                        timeout=min(4.0, remaining),
                     )
                 except asyncio.TimeoutError:
                     content_type, bps, is_video = "", 0.0, False
