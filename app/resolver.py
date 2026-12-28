@@ -104,6 +104,47 @@ def sanitize_headers(headers: dict[str, Any] | None) -> dict[str, str]:
     return out
 
 
+def _probe_source(url: str, headers: dict[str, Any] | None) -> tuple[str, float, bool]:
+    """Download up to 128 KB of a URL and report (content_type, bytes_per_sec, is_video)."""
+    import time
+
+    try:
+        from curl_cffi import requests as _requests
+    except Exception:
+        return "", 0.0, False
+    h = dict(headers or {})
+    h.setdefault("Range", "bytes=0-131071")
+    start = time.monotonic()
+    size = 0
+    content_type = ""
+    try:
+        response = _requests.get(url, headers=h, timeout=5, stream=True, impersonate="chrome")
+        content_type = str(response.headers.get("Content-Type") or "")
+        for chunk in response.iter_content(chunk_size=8192):
+            size += len(chunk)
+            if size >= 131072:
+                break
+        response.close()
+    except Exception:
+        pass
+    elapsed = time.monotonic() - start
+    bps = (size / elapsed) if (elapsed > 0 and size > 0) else 0.0
+    lower = content_type.lower()
+    if "text/html" in lower:
+        is_video = False
+    elif not lower:
+        low_url = str(url).lower()
+        is_video = any(ext in low_url for ext in (".m3u8", ".mp4", ".ts", ".webm", ".mpd"))
+    else:
+        is_video = (
+            lower.startswith("video/")
+            or lower.startswith("audio/")
+            or "mpegurl" in lower
+            or "octet-stream" in lower
+        )
+    return content_type, float(bps), bool(is_video)
+
+
 @dataclass
 class LinkCandidate:
     source: str
@@ -276,6 +317,11 @@ class Resolver:
                 cached["expires_in"] = max(0, int(cached["expires_at"] - now))
                 cached.pop("expires_at", None)
                 cached["headers"] = sanitize_headers(cached.get("headers") or {})
+                cached_sources = cached.get("sources") or []
+                for src in cached_sources:
+                    if isinstance(src, dict):
+                        src["headers"] = sanitize_headers(src.get("headers") or {})
+                cached["sources"] = cached_sources
                 return cached
 
         attempts: list[dict[str, Any]] = []
@@ -302,37 +348,66 @@ class Resolver:
 
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
-        chosen: LinkCandidate | None = None
+        # Probe every candidate: reject HTML pages and measure speed.
+        probed: list[tuple[LinkCandidate, str, float]] = []
         for candidate in chain:
-            ok = bool(candidate.url.startswith(("http://", "https://")))
-            reason = "" if ok else "invalid or unsupported URL scheme"
-            if ok and self.validator is not None:
+            if candidate.type in WEBVIEW_TYPES:
+                content_type, bps, is_video = "text/html", 0.0, True
+            else:
+                content_type, bps, is_video = await asyncio.to_thread(
+                    _probe_source, candidate.url, candidate.headers
+                )
+            failure_reason = None
+            if is_video and self.validator is not None:
                 try:
                     ok, reason = await self.validator(candidate)
                 except Exception as exc:
                     ok, reason = False, f"validator error: {type(exc).__name__}: {str(exc)[:120]}"
+                if not ok:
+                    is_video = False
+                    failure_reason = reason or "link failed"
             attempt = {
                 "stage": "link",
                 "provider": candidate.source,
                 "quality": candidate.quality or None,
                 "type": candidate.type,
                 "server": candidate.server or None,
-                "ok": ok,
+                "ok": is_video,
             }
-            if not ok:
-                attempt["error"] = reason or "link failed"
-                attempts.append(attempt)
-                continue
+            if not is_video:
+                attempt["error"] = failure_reason or f"not a playable video (content-type: {content_type or 'unknown'})"
             attempts.append(attempt)
-            chosen = candidate
-            break
+            if is_video:
+                probed.append((candidate, content_type, bps))
 
-        if chosen is None:
-            error = "all sources and fallbacks failed"
+        if not probed:
+            error = "all sources were web pages or unreachable"
             result = {"ok": False, "error": error, "attempts": attempts, "cached": False}
             if self.db is not None:
                 self.db.add_resolve_log(request, attempts, False, error=error)
             return result
+
+        # Fast sources first; sources under 100 KB/s go last.
+        fast = [item for item in probed if item[2] >= 100000]
+        slow = [item for item in probed if item[2] < 100000]
+        fast.sort(key=lambda item: -item[2])
+        slow.sort(key=lambda item: -item[2])
+        ordered = fast + slow
+
+        chosen, chosen_ct, chosen_bps = ordered[0]
+
+        sources = []
+        for candidate, _ct, bps in ordered[:5]:
+            sources.append(
+                {
+                    "url": candidate.url,
+                    "type": candidate.type,
+                    "quality": candidate.quality,
+                    "server": candidate.server,
+                    "headers": sanitize_headers(candidate.headers),
+                    "bytes_per_sec": bps,
+                }
+            )
 
         expires_at = now + self.ttl
         result = {
@@ -345,6 +420,9 @@ class Resolver:
             "server": chosen.server,
             "label": chosen.label,
             "headers": sanitize_headers(chosen.headers),
+            "bytes_per_sec": chosen_bps,
+            "content_type": chosen_ct,
+            "sources": sources,
             "attempts": attempts,
             "expires_in": int(self.ttl),
             "cached": False,

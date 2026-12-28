@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -15,6 +16,7 @@ from .http import ProviderError
 
 BASE_URL = "https://anikototv.bz"
 _MEGAPLAY_ID_RE = re.compile(r"megaplay\.buzz/(?:videojs/)?stream/[^/]+/(\d+)/", re.IGNORECASE)
+_MEGAPLAY_DATA_ID_RE = re.compile(r'data-id=["\'](\d+)["\']', re.IGNORECASE)
 _TRACK_LANG = {"arabic": "ar", "english": "en", "french": "fr", "spanish": "es", "german": "de", "italian": "it", "portuguese": "pt", "russian": "ru", "turkish": "tr"}
 _EP_SUFFIX = re.compile(r"/ep-(\d+(?:\.\d+)?)$", re.IGNORECASE)
 _M3U8_RE = re.compile(r"""https?://[^"'\s\\]+\.m3u8[^"'\s\\]*""", re.IGNORECASE)
@@ -205,6 +207,68 @@ class AnikotoProvider(BaseProvider):
 
     # ----------------------------------------------------------------- links
 
+    async def _resolve_megaplay(self, embed_url: str) -> list[dict[str, Any]]:
+        """Resolve a megaplay.buzz embed page to a real m3u8/mp4 URL."""
+        try:
+            text, final_url = await self._get(embed_url, headers={"Referer": self.base_url + "/"})
+        except ProviderError:
+            return []
+        match = _MEGAPLAY_DATA_ID_RE.search(text or "")
+        if not match:
+            match = re.search(r'data-id="(\d+)"', text or "")
+        if not match:
+            return []
+        data_id = match.group(1)
+        try:
+            sources_text, _ = await self._get(
+                f"https://megaplay.buzz/stream/getSources?id={data_id}",
+                headers={"Referer": embed_url, "X-Requested-With": "XMLHttpRequest"},
+            )
+            src = json.loads(sources_text)
+        except (ProviderError, ValueError, json.JSONDecodeError):
+            return []
+        file_url = None
+        # Legacy plaintext shape (if present).
+        sources = src.get("sources") if isinstance(src, dict) else None
+        if isinstance(sources, dict):
+            file_url = sources.get("file") or sources.get("url")
+        elif isinstance(sources, list) and sources:
+            file_url = sources[0].get("file") or sources[0].get("url")
+        enc = src.get("enc") if isinstance(src, dict) else None
+        if not file_url and enc:
+            try:
+                def _post() -> dict[str, Any]:
+                    from curl_cffi import requests as _requests
+
+                    response = _requests.post(
+                        "https://enc-dec.app/api/dec-megaplay",
+                        json={"text": enc},
+                        timeout=30,
+                        impersonate="chrome",
+                    )
+                    return response.json()
+
+                dec = await asyncio.to_thread(_post)
+                result = dec.get("result") if isinstance(dec, dict) else None
+                if isinstance(result, dict):
+                    file_url = result.get("file") or result.get("url")
+                if not file_url and isinstance(dec, dict):
+                    file_url = dec.get("file") or dec.get("url")
+            except Exception:
+                file_url = None
+        if not file_url:
+            return []
+        link_type = "hls" if ".m3u8" in str(file_url).lower() else "mp4"
+        return [
+            self.link(
+                str(file_url),
+                quality="",
+                server="MegaPlay",
+                headers={"Referer": "https://megaplay.buzz/"},
+                link_type=link_type,
+            )
+        ]
+
     async def links(self, episode_ref: str) -> list[dict[str, Any]]:
         ref = self.strip_id(episode_ref)
         if ref.startswith("http"):
@@ -269,6 +333,15 @@ class AnikotoProvider(BaseProvider):
                 # Try to extract a direct HLS link; otherwise return the embed link (WebView player).
                 if ".m3u8" in embed_url:
                     results.append(self.link(embed_url, quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="hls"))
+                    continue
+                if "megaplay" in embed_url.lower():
+                    resolved = await self._resolve_megaplay(embed_url)
+                    for item in resolved:
+                        item["quality"] = quality
+                        item["server"] = server_name
+                        results.append(item)
+                    if not resolved:
+                        results.append(self.link(embed_url, quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="embed"))
                     continue
                 try:
                     embed_text, _ = await self._get(embed_url, headers={"Referer": self.base_url + "/"})

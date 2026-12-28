@@ -72,7 +72,9 @@ def anikoto_http():
             "/ajax/episode/list/5233": (200, json.dumps(ANIKOTO_EPISODES)),
             "/ajax/server/list?servers=TOKEN1": (200, json.dumps(ANIKOTO_SERVERS)),
             "/ajax/server?get=L1": (200, json.dumps({"status": 200, "result": {"url": "https://megaplay.buzz/stream/s-2/1/sub"}})),
-            "megaplay.buzz": (200, "<html><body>player shell</body></html>"),
+            "megaplay.buzz": (200, '<div id="megaplay-player" data-id="123"></div>'),
+            "/stream/getSources?id=123": (200, json.dumps({"enc": "ENC"})),
+            "enc-dec.app": (200, json.dumps({"result": {"file": "https://cdn.test/1080.m3u8"}})),
             "/watch/one-room-fcurj": (200, ANIKOTO_DETAIL),
         }
     )

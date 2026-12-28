@@ -163,6 +163,15 @@ class SearchResponse(BaseModel):
 
 # -------------------------------------------------------------------- resolver
 
+class ResolveSource(BaseModel):
+    url: str
+    type: str | None = None
+    quality: str | None = None
+    server: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    bytes_per_sec: float | None = None
+
+
 class ResolveRequest(BaseModel):
     source: str | None = Field(default=None, description="Preferred source: anikoto | animegg | akwam")
     url: str | None = Field(default=None, description="Episode reference (from /title/{id} episodes), for example anikoto:watch/one-room-fcurj/ep-1")
@@ -196,6 +205,9 @@ class ResolveResponse(BaseModel):
     server: str | None = None
     label: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
+    bytes_per_sec: float | None = None
+    content_type: str | None = None
+    sources: list[ResolveSource] = Field(default_factory=list)
     attempts: list[ResolveAttempt] = Field(default_factory=list)
     expires_in: int | None = None
     cached: bool = False

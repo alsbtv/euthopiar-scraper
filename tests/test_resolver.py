@@ -116,9 +116,9 @@ def test_resolver_fallback_records_failures_and_caches(db: Database):
     # Failures are recorded: provider failure + two broken 1080p links.
     failures = [a for a in result["attempts"] if not a["ok"]]
     assert any(a["stage"] == "provider" and a["provider"] == "animegg" and "blocked" in a["error"] for a in failures)
-    assert sum(1 for a in failures if a["stage"] == "link" and "CDN" in (a.get("error") or "")) == 1
-    # Chain reached the lower quality of the primary source, not the other source.
-    assert all(not a["provider"] == "akwam" for a in result["attempts"] if a["stage"] == "link")
+    assert sum(1 for a in failures if a["stage"] == "link" and "CDN" in (a.get("error") or "")) == 2
+    # The chosen link is the lower quality of the primary source.
+    assert result["url"] == "https://a.test/720.mp4"
 
     # Cached result is returned within the TTL without calling providers again.
     calls_before = primary.calls
