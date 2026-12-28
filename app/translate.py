@@ -115,8 +115,6 @@ class TranslateService:
         url = f"{MYMEMORY_URL}?q={quote(text, safe='')}&langpair={source}|ar"
 
         def _send() -> str:
-            if self._transport is not None:
-                return ""
             from curl_cffi import requests
 
             response = requests.get(url, timeout=8, impersonate="chrome")
@@ -175,6 +173,8 @@ class TranslateService:
                 "to": target,
                 "provider": "",
                 "cached": False,
+                "ok": True,
+                "status": "empty",
             }
         if target == "ar" and has_arabic(original):
             return {
@@ -186,6 +186,8 @@ class TranslateService:
                 "to": target,
                 "provider": "same-language",
                 "cached": False,
+                "ok": True,
+                "status": "same-language",
             }
         key = _cache_key(original, target)
         cached = self._cache_get(key)
@@ -232,6 +234,9 @@ class TranslateService:
                     "to": target,
                     "provider": "",
                     "cached": False,
+                    "ok": False,
+                    "status": "failed",
+                    "error": "translation providers failed; original text returned",
                     "errors": errors,
                 }
             payload: dict[str, Any] = {
@@ -242,6 +247,8 @@ class TranslateService:
                 "original": original,
                 "to": target,
                 "provider": provider,
+                "ok": True,
+                "status": "translated",
             }
             self._cache_put(key, payload)
             out = dict(payload)
