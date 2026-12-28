@@ -354,7 +354,7 @@ class Resolver:
         # Return immediately when a cached/finished result is available; otherwise
         # wait briefly for the background task and ask the caller to retry.
         try:
-            result = await asyncio.wait_for(asyncio.shield(task), timeout=12.0)
+            result = await asyncio.wait_for(asyncio.shield(task), timeout=26.0)
         except asyncio.TimeoutError:
             result = {
                 "ok": False,
@@ -400,8 +400,8 @@ class Resolver:
 
         def _provider_timeout(name: str) -> float:
             if name == "animegg":
-                return 15.0
-            return 30.0
+                return 10.0
+            return 20.0
 
         async def _collect_one(name: str, timeout: float | None = None):
             timeout = _provider_timeout(name) if timeout is None else timeout
@@ -421,9 +421,13 @@ class Resolver:
             collected.append((name, candidates))
             gathered.extend(candidates)
 
-        # Retry animegg once in the background with a longer timeout.
-        if animegg_timed_out and "animegg" in self.providers:
-            retry_candidates, retry_failure = await _collect_one("animegg", 30.0)
+        # Only retry animegg when no other provider produced anything at all:
+        # the extra 30s wait made every cold resolve outlast the client timeout.
+        has_other_candidates = any(
+            name != "animegg" and bool(cands) for name, cands in collected
+        )
+        if animegg_timed_out and not has_other_candidates and "animegg" in self.providers:
+            retry_candidates, retry_failure = await _collect_one("animegg", 20.0)
             if retry_failure:
                 attempts.append(retry_failure)
             else:
@@ -504,6 +508,51 @@ class Resolver:
         playable.sort(key=_playable_key)
 
         if not playable:
+            # Nothing playable, but an embed page is still watchable in the app's
+            # WebView. Return it instead of an endless "resolve in progress".
+            embeds = [item for item in ordered if item[0].type in WEBVIEW_TYPES]
+            if embeds:
+                embed_candidate = embeds[0][0]
+                embed_sources = [
+                    {
+                        "url": cand.url,
+                        "type": cand.type,
+                        "quality": cand.quality,
+                        "server": cand.server,
+                        "headers": sanitize_headers(cand.headers),
+                        "bytes_per_sec": 0.0,
+                        "playable": False,
+                    }
+                    for cand, _ct, _bps in embeds[:5]
+                ]
+                embed_expires_at = now + min(self.ttl, 120)
+                embed_result = {
+                    "ok": True,
+                    "type": "embed",
+                    "url": embed_candidate.url,
+                    "player": player_for_type("embed"),
+                    "quality": embed_candidate.quality,
+                    "source": embed_candidate.source,
+                    "server": embed_candidate.server,
+                    "label": embed_candidate.label,
+                    "headers": sanitize_headers(embed_candidate.headers),
+                    "bytes_per_sec": 0.0,
+                    "content_type": "text/html",
+                    "sources": embed_sources,
+                    "attempts": attempts,
+                    "expires_in": int(min(self.ttl, 120)),
+                    "cached": False,
+                    "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+                }
+                if self.db is not None:
+                    payload = dict(embed_result)
+                    payload["expires_at"] = embed_expires_at
+                    self.db.put_resolver_cache(cache_key, payload, embed_expires_at)
+                    self.db.add_resolve_log(
+                        request, attempts, True,
+                        source=embed_candidate.source, quality=embed_candidate.quality, link_type="embed",
+                    )
+                return embed_result
             error = "no playable sources yet"
             result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": 3, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:

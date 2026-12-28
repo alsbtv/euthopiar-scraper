@@ -150,13 +150,16 @@ def test_resolver_falls_back_to_other_source_then_embed(db: Database):
     assert result["url"] == "https://b.test/720.mp4"
     assert result["player"] == "media3"
 
-    # Only an embed link remains -> not cached as a final result; caller retries.
+    # Only an embed link remains -> returned as a WebView fallback, never
+    # "resolve in progress" forever.
     only_embed = StubProvider(links=[link("https://megaplay.buzz/stream/x", "1080p")])
     resolver2 = Resolver({"anikoto": only_embed}, db=db, ttl=60)
     embed_result = asyncio.run(resolver2.resolve({"source": "anikoto", "url": "anikoto:watch/x/ep-2"}))
-    assert embed_result["ok"] is False
-    assert embed_result.get("retry_after") == 3
-    assert embed_result.get("sources") == []
+    assert embed_result["ok"] is True
+    assert embed_result["type"] == "embed"
+    assert embed_result["player"] == "webview"
+    assert embed_result["url"] == "https://megaplay.buzz/stream/x"
+    assert embed_result["sources"][0]["playable"] is False
 
 
 def test_resolver_all_fail_records_log_and_requires_input(db: Database):
