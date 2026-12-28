@@ -9,7 +9,13 @@ import re
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
-from ..normalize import format_episode_label, normalize_title, parse_season_episode, season_key
+from ..normalize import (
+    format_episode_label,
+    normalize_title,
+    parse_season_episode,
+    season_key,
+    strict_title_match,
+)
 from .http import HttpClient, ProviderBlocked, ProviderError, looks_blocked
 
 
@@ -191,9 +197,33 @@ class BaseProvider:
         results = await self.search(search_title, limit=10)
         if not results:
             raise ProviderError(f"{self.key}: no search results for '{search_title}'")
+
+        # Strict title matching: reject results that are a different work even when
+        # their title is similar (e.g. Boruto for Naruto, or an unrelated film).
+        requested_type = str(
+            target.get("type") or target.get("media_type") or target.get("mediaType") or ""
+        ).strip().lower()
+        if requested_type == "tv":
+            requested_type = "series"
+        if not requested_type and getattr(self, "media_type", "") in ("anime",):
+            requested_type = "anime"
+
         wanted = normalize_title(search_title)
+        matched = [
+            r for r in results
+            if strict_title_match(search_title, str(r.get("title") or ""))
+        ]
+        if requested_type:
+            typed = [
+                r for r in matched
+                if str(r.get("type") or r.get("media_type") or "").strip().lower().replace("tv", "series") == requested_type
+            ]
+            if typed:
+                matched = typed
+        if not matched:
+            raise ProviderError(f"{self.key}: no strong title match for '{search_title}'")
         best = max(
-            results,
+            matched,
             key=lambda r: difflib.SequenceMatcher(None, wanted, normalize_title(r["title"])).ratio(),
         )
         ref = self.strip_id(best["id"])

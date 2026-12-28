@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from .normalize import normalize_title, season_key
 
@@ -82,6 +82,26 @@ def parse_quality(label: str | None) -> int:
     if "sd" in text:
         return 480
     return 0
+
+
+def sanitize_headers(headers: dict[str, Any] | None) -> dict[str, str]:
+    """Return headers safe for HTTP clients and JSON responses.
+
+    ``Referer`` is always percent-encoded with the requested safe set; no header
+    value may contain non-ASCII characters.
+    """
+    out: dict[str, str] = {}
+    for key, value in (headers or {}).items():
+        text = str(value)
+        if str(key).lower() == "referer":
+            text = quote(text, safe=":/?=&")
+        else:
+            try:
+                text.encode("latin-1")
+            except UnicodeEncodeError:
+                text = quote(text, safe=":/?=&")
+        out[str(key)] = text
+    return out
 
 
 @dataclass
@@ -211,6 +231,8 @@ class Resolver:
             "title": request.get("title"),
             "season": request.get("season"),
             "episode": request.get("episode"),
+            "type": request.get("type") or request.get("media_type"),
+            "media_type": request.get("media_type") or request.get("type"),
         }
         if owner and owner != provider_name:
             # The episode reference belongs to another source. Without a title we cannot
@@ -253,6 +275,7 @@ class Resolver:
                 cached["cached"] = True
                 cached["expires_in"] = max(0, int(cached["expires_at"] - now))
                 cached.pop("expires_at", None)
+                cached["headers"] = sanitize_headers(cached.get("headers") or {})
                 return cached
 
         attempts: list[dict[str, Any]] = []
@@ -321,7 +344,7 @@ class Resolver:
             "source": chosen.source,
             "server": chosen.server,
             "label": chosen.label,
-            "headers": chosen.headers,
+            "headers": sanitize_headers(chosen.headers),
             "attempts": attempts,
             "expires_in": int(self.ttl),
             "cached": False,

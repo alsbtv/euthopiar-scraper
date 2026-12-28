@@ -160,6 +160,38 @@ def title_key(title: str, season: int | None = None, episode: float | None = Non
     return f"{normalize_title(title)}|s{s}|e{format_episode(e)}"
 
 
+def strict_title_match(requested: str, candidate: str) -> bool:
+    """Return True only when the candidate title is the same work as requested.
+
+    Titles are normalized (lower case, no diacritics/punctuation). A candidate is
+    accepted when it is identical to the request, or when it starts with the
+    request and the remaining words do not change the work (no digits, no
+    franchise-changing words such as Boruto/Generations/Shippuden).
+    """
+    wanted = normalize_title(requested or "")
+    found = normalize_title(candidate or "")
+    if not wanted or not found:
+        return False
+    if found == wanted:
+        return True
+    if not found.startswith(wanted + " "):
+        return False
+    extra = found[len(wanted):].strip()
+    if not extra:
+        return True
+    if any(ch.isdigit() for ch in extra):
+        return False
+    bad = {
+        "boruto", "generations", "shippuden", "shippuuden", "next", "ultimate",
+        "part", "season", "movie", "film", "ova", "special", "remake", "reboot",
+    }
+    tokens = extra.split()
+    if any(token in bad for token in tokens):
+        return False
+    # A short subtitle is tolerated, but not a different work name.
+    return len(tokens) <= 2
+
+
 def canonical_episode(
     raw_episode: float | int | None,
     title: str = "",

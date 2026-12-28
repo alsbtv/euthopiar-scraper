@@ -171,6 +171,8 @@ class ResolveRequest(BaseModel):
     episode: float | None = None
     providers: list[str] | None = Field(default=None, description="Extra sources for the fallback chain")
     preferred_quality: str | None = Field(default=None, examples=["1080p"])
+    type: str | None = Field(default=None, description="Optional media type hint: movie | series | anime")
+    media_type: str | None = Field(default=None, description="Alias for type")
 
 
 class ResolveAttempt(BaseModel):
