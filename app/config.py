@@ -28,6 +28,7 @@ def _bool(name: str, default: bool) -> bool:
 
 DEFAULT_SOURCES_PATH = Path(__file__).resolve().parent / "data" / "sources.json"
 DEFAULT_SNAPSHOT_PATH = Path(__file__).resolve().parent / "data" / "snapshot.json.gz"
+DEFAULT_CACHE_SNAPSHOT_PATH = Path(__file__).resolve().parent / "data" / "cache_snapshot.json.gz"
 
 
 @dataclass
@@ -42,6 +43,9 @@ class Settings:
     )
     snapshot_path: Path = field(
         default_factory=lambda: Path(os.getenv("SNAPSHOT_PATH", str(DEFAULT_SNAPSHOT_PATH)))
+    )
+    cache_snapshot_path: Path = field(
+        default_factory=lambda: Path(os.getenv("CACHE_SNAPSHOT_PATH", str(DEFAULT_CACHE_SNAPSHOT_PATH)))
     )
 
     # Cache & network

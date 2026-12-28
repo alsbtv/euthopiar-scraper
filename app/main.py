@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .assistant import AssistantService, ServiceDisabled
+from .cache_snapshot import load_cache
 from .catalog import UnifiedCatalog
 from .config import Settings
 from .db import Database, now_iso
@@ -120,6 +121,10 @@ def create_app(
         app.state.startup = startup
 
         scanner.sync_seed_repos()
+        try:
+            startup["cache_snapshot"] = load_cache(catalog, settings.cache_snapshot_path)
+        except Exception as exc:  # pragma: no cover - defensive
+            startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
         try:
             startup["catalog_seed"] = catalog.seed_tasks()
         except Exception as exc:  # pragma: no cover - defensive
