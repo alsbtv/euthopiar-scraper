@@ -373,16 +373,18 @@ class Resolver:
 
         primary = (request.get("source") or "").strip().lower() or (provider_order[0] if provider_order else None)
 
-        for name in provider_order:
+        async def _collect_one(name: str):
             remaining = 15.0 - (time.monotonic() - started_at)
             if remaining <= 0.1:
-                attempts.append({"stage": "provider", "provider": name, "ok": False, "error": "resolve timed out after 15s"})
-                continue
+                return [], {"stage": "provider", "provider": name, "ok": False, "error": "resolve timed out after 15s"}
+            timeout = min(8.0, remaining)
             try:
-                candidates, failure = await asyncio.wait_for(self._collect(name, request), timeout=remaining)
+                return await asyncio.wait_for(self._collect(name, request), timeout=timeout)
             except asyncio.TimeoutError:
-                attempts.append({"stage": "provider", "provider": name, "ok": False, "error": "provider timed out after 15s"})
-                continue
+                return [], {"stage": "provider", "provider": name, "ok": False, "error": f"provider timed out after {int(timeout)}s"}
+
+        collected_results = await asyncio.gather(*(_collect_one(name) for name in provider_order))
+        for name, (candidates, failure) in zip(provider_order, collected_results):
             if failure:
                 attempts.append(failure)
                 continue
@@ -392,26 +394,25 @@ class Resolver:
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
         # Probe every candidate: reject HTML pages and measure speed.
-        probed: list[tuple[LinkCandidate, str, float]] = []
-        for candidate in chain:
+        async def _probe_one(candidate: LinkCandidate):
             remaining = 15.0 - (time.monotonic() - started_at)
             if remaining <= 0.1:
-                attempts.append({"stage": "link", "provider": candidate.source, "quality": candidate.quality or None, "type": candidate.type, "server": candidate.server or None, "ok": False, "error": "resolve timed out after 15s"})
-                continue
+                attempt = {"stage": "link", "provider": candidate.source, "quality": candidate.quality or None, "type": candidate.type, "server": candidate.server or None, "ok": False, "error": "resolve timed out after 15s"}
+                return candidate, "", 0.0, False, attempt
             if candidate.type in WEBVIEW_TYPES:
                 content_type, bps, is_video = "text/html", 0.0, True
             else:
                 try:
                     content_type, bps, is_video = await asyncio.wait_for(
                         asyncio.to_thread(_probe_source, candidate.url, candidate.headers),
-                        timeout=min(6.0, remaining),
+                        timeout=min(5.0, remaining),
                     )
                 except asyncio.TimeoutError:
                     content_type, bps, is_video = "", 0.0, False
             failure_reason = None
             if is_video and self.validator is not None:
                 try:
-                    ok, reason = await asyncio.wait_for(self.validator(candidate), timeout=min(3.0, remaining))
+                    ok, reason = await asyncio.wait_for(self.validator(candidate), timeout=min(2.0, remaining))
                 except asyncio.TimeoutError:
                     ok, reason = False, "validator timed out"
                 if not ok:
@@ -427,6 +428,11 @@ class Resolver:
             }
             if not is_video:
                 attempt["error"] = failure_reason or f"not a playable video (content-type: {content_type or 'unknown'})"
+            return candidate, content_type, bps, is_video, attempt
+
+        probe_results = await asyncio.gather(*(_probe_one(candidate) for candidate in chain))
+        probed: list[tuple[LinkCandidate, str, float]] = []
+        for candidate, content_type, bps, is_video, attempt in probe_results:
             attempts.append(attempt)
             if is_video:
                 probed.append((candidate, content_type, bps))
