@@ -377,7 +377,7 @@ class Resolver:
             remaining = 15.0 - (time.monotonic() - started_at)
             if remaining <= 0.1:
                 return [], {"stage": "provider", "provider": name, "ok": False, "error": "resolve timed out after 15s"}
-            timeout = min(6.0, remaining)
+            timeout = min(10.0, remaining)
             try:
                 return await asyncio.wait_for(self._collect(name, request), timeout=timeout)
             except asyncio.TimeoutError:
