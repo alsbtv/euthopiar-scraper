@@ -20,6 +20,7 @@ from .db import Database, now_iso
 from .fetch import Fetcher
 from .images import ImageSigner
 from .jobs import JobManager
+from .localize import has_arabic
 from .metadata import MetadataService
 from .normalize import normalize_title
 from .providers.base import ProviderBlocked, ProviderError
@@ -28,6 +29,7 @@ from .resolver import Resolver
 from .scanner import Scanner
 from .schedule import ScheduleService
 from .snapshot import load_snapshot_into_db
+from .translate import TranslateService
 from .turso import TursoClient, TursoMirror
 
 from .schemas import (
@@ -60,6 +62,7 @@ def create_app(
     resolver: Resolver | None = None,
     turso: TursoMirror | None = None,
     catalog: UnifiedCatalog | None = None,
+    translate_service: TranslateService | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     db = Database(settings.db_path)
@@ -76,6 +79,7 @@ def create_app(
         providers = build_providers() if settings.providers_enabled else {}
     signer = ImageSigner(settings)
     metadata = MetadataService(settings, db=db)
+    translate_service = translate_service or TranslateService(settings, db=db)
     resolver = resolver or Resolver(providers=providers, db=db, ttl=settings.resolver_ttl)
     assistant = assistant or AssistantService(settings, db=db, providers=providers, metadata=metadata)
     schedule_service = schedule_service or ScheduleService(settings, providers=providers)
@@ -101,6 +105,7 @@ def create_app(
         app.state.resolver = resolver
         app.state.jobs = jobs
         app.state.metadata = metadata
+        app.state.translate = translate_service
         app.state.catalog = catalog
 
         latest = db.get_latest_scan()
@@ -125,6 +130,11 @@ def create_app(
             startup["cache_snapshot"] = load_cache(catalog, settings.cache_snapshot_path)
         except Exception as exc:  # pragma: no cover - defensive
             startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
+        try:
+            startup["media_types"] = catalog.normalize_media_types()
+            startup["localized"] = catalog.backfill_localization()
+        except Exception as exc:  # pragma: no cover - defensive
+            startup["normalize"] = {"error": f"{type(exc).__name__}: {exc}"}
         try:
             startup["catalog_seed"] = catalog.seed_tasks()
         except Exception as exc:  # pragma: no cover - defensive
@@ -186,6 +196,49 @@ def create_app(
     async def _provider_call(coro: Any) -> Any:
         return await asyncio.wait_for(coro, timeout=settings.provider_timeout + 5)
 
+    async def _localize_rows(rows: list[dict[str, Any]], budget: float = 4.0, limit: int = 10) -> list[dict[str, Any]]:
+        """Best-effort Arabic title/overview for the returned works (bounded)."""
+        if not settings.translate_enabled:
+            return rows
+        pending = [
+            row
+            for row in rows
+            if row.get("work_id") and (not row.get("title_ar") or (row.get("description") and not row.get("overview_ar")))
+        ][:limit]
+        if not pending:
+            return rows
+
+        async def _one(row: dict[str, Any]) -> None:
+            title_ar = row.get("title_ar") or ""
+            overview_ar = row.get("overview_ar") or ""
+            if not title_ar and row.get("title"):
+                try:
+                    result = await translate_service.translate(str(row["title"]))
+                    value = str(result.get("text") or result.get("translation") or "").strip()
+                    if value and has_arabic(value):
+                        title_ar = value
+                        row["title_ar"] = value
+                except Exception:
+                    pass
+            if not overview_ar and row.get("description"):
+                try:
+                    result = await translate_service.translate(str(row["description"])[:600])
+                    value = str(result.get("text") or result.get("translation") or "").strip()
+                    if value and has_arabic(value):
+                        overview_ar = value
+                        row["overview_ar"] = value
+                except Exception:
+                    pass
+            catalog.update_work_arabic(str(row.get("work_id") or ""), title_ar, overview_ar)
+
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*(_one(row) for row in pending), return_exceptions=True), timeout=budget
+            )
+        except Exception:
+            pass
+        return rows
+
     def _sign_cards(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for card in cards:
             if card.get("poster"):
@@ -204,8 +257,9 @@ def create_app(
             "endpoints": [
                 "/health", "/stats", "/addons", "/addons/{id}", "/search",
                 "/home", "/title/{id}", "/resolve", "/subtitles", "/schedule",
-                "/assistant/chat", "/scan", "/scan/status", "/repos", "/export",
-                "/admin/jobs/sync", "/admin/jobs/health",
+                "/assistant/chat", "/translate", "/bootstrap", "/cache/status",
+                "/works", "/works/{id}/episodes", "/scan", "/scan/status", "/repos",
+                "/export", "/admin/jobs/sync", "/admin/jobs/health",
             ],
         }
 
@@ -243,15 +297,19 @@ def create_app(
             catalog.kick()
 
     @app.get("/bootstrap")
-    def bootstrap(
+    async def bootstrap(
         limit: int = Query(default=20, ge=1, le=50),
         q: str | None = Query(default=None, max_length=200),
     ) -> dict[str, Any]:
         """Fast answer from the cache while the queue keeps filling in the background."""
         _wake_catalog()
         status = catalog.status()
+        sections = catalog.bootstrap_sections(limit=limit)
+        if settings.translate_enabled:
+            for section in sections:
+                await _localize_rows(section["items"], budget=1.2, limit=4)
         result: dict[str, Any] = {
-            "sections": catalog.bootstrap_sections(limit=limit),
+            "sections": sections,
             "cache": status,
             "warming": status["works_total"] == 0,
             "generated_at": now_iso(),
@@ -266,14 +324,16 @@ def create_app(
         return catalog.status()
 
     @app.get("/works")
-    def works(
+    async def works(
         q: str | None = Query(default=None, max_length=200),
         media_type: str | None = Query(default=None, max_length=20),
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         _wake_catalog()
-        return catalog.list_works(q=q, media_type=media_type, limit=limit, offset=offset)
+        result = catalog.list_works(q=q, media_type=media_type, limit=limit, offset=offset)
+        await _localize_rows(result["works"], budget=4.0, limit=10)
+        return result
 
     @app.get("/works/{work_id}/episodes")
     def work_episodes(
@@ -281,6 +341,13 @@ def create_app(
         limit: int = Query(default=500, ge=1, le=2000),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
+        excluded = catalog._scalar(  # noqa: SLF001 - simple guard
+            "SELECT 1 FROM works WHERE work_id = ? AND media_type IN "
+            "('sports','sport','channel','live','jav','porn','audiobook','other')",
+            (work_id,),
+        )
+        if excluded:
+            return {"work_id": work_id, "episodes": [], "count": 0}
         return {
             "work_id": work_id,
             "episodes": catalog.episodes_for(work_id, limit=limit, offset=offset),
@@ -289,6 +356,25 @@ def create_app(
             )
             or 0,
         }
+
+    @app.get("/translate")
+    async def translate_get(
+        text: str | None = Query(default=None, max_length=4000),
+        q: str | None = Query(default=None, max_length=4000),
+        to: str = Query(default="ar", max_length=8),
+    ) -> dict[str, Any]:
+        value = (text or q or "").strip()
+        if not value:
+            raise HTTPException(status_code=422, detail="provide 'text' or 'q'")
+        return await translate_service.translate(value, target=to)
+
+    @app.post("/translate")
+    async def translate_post(payload: dict[str, Any]) -> dict[str, Any]:
+        value = str(payload.get("text") or payload.get("q") or payload.get("message") or "").strip()
+        if not value:
+            raise HTTPException(status_code=422, detail="provide 'text' or 'q'")
+        target = str(payload.get("to") or payload.get("target") or "ar")
+        return await translate_service.translate(value, target=target)
 
     @app.post("/admin/jobs/cache", dependencies=[Depends(require_admin)])
     async def cache_job(
@@ -494,6 +580,19 @@ def create_app(
             row.setdefault("title_ar", "")
             row.setdefault("overview_ar", "")
             row.setdefault("score", None)
+            row.setdefault("genres", [])
+            media_type = str(row.get("type") or "").strip().lower()
+            if media_type in ("tv", "series"):
+                row["type"] = "series"
+            elif media_type == "movie":
+                row["type"] = "movie"
+            elif media_type == "anime":
+                row["type"] = "anime"
+        results = [
+            row for row in results
+            if str(row.get("type") or "").strip().lower()
+            not in ("sports", "sport", "channel", "live", "jav", "porn", "audiobook", "other")
+        ]
         semaphore = asyncio.Semaphore(6)
 
         async def _enrich(row: dict[str, Any]) -> None:
@@ -511,6 +610,10 @@ def create_app(
                 row["overview_ar"] = meta["overview_ar"]
             if meta.get("score") is not None:
                 row["score"] = meta["score"]
+            if meta.get("genres"):
+                from .localize import translate_genres as _tg
+
+                row["genres"] = _tg([str(g) for g in meta["genres"]])
 
         if results:
             await asyncio.gather(*(_enrich(row) for row in results[:12]))

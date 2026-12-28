@@ -24,7 +24,30 @@ from typing import Any, Iterable
 from .config import Settings
 from .db import Database, now_iso
 from .fetch import Fetcher
+from .localize import has_arabic, translate_genres
 from .normalize import normalize_title
+
+# Types that never appear in the cache responses (/bootstrap, /works, /search).
+# Rows stay in the database so the filter can be lifted later.
+EXCLUDED_MEDIA_TYPES = (
+    "sports",
+    "sport",
+    "channel",
+    "live",
+    "jav",
+    "porn",
+    "audiobook",
+    "other",
+)
+_EXCLUDED_SQL = "(" + ", ".join(f"'{value}'" for value in EXCLUDED_MEDIA_TYPES) + ")"
+_TYPE_EXPR = "CASE WHEN media_type IN ('tv', 'series') THEN 'series' ELSE media_type END"
+
+
+def normalize_media_type(media_type: str | None) -> str:
+    value = (media_type or "").strip().lower()
+    if value == "tv":
+        return "series"
+    return value
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cache_tasks (
@@ -60,6 +83,9 @@ CREATE TABLE IF NOT EXISTS works (
     imdb_id TEXT NOT NULL DEFAULT '',
     tmdb_id TEXT NOT NULL DEFAULT '',
     anilist_id TEXT NOT NULL DEFAULT '',
+    title_ar TEXT NOT NULL DEFAULT '',
+    overview_ar TEXT NOT NULL DEFAULT '',
+    genres_ar TEXT NOT NULL DEFAULT '[]',
     updated_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_works_key ON works(dedupe_key, media_type);
@@ -205,6 +231,17 @@ class UnifiedCatalog:
     def ensure_schema(self) -> None:
         with self.db._lock:  # noqa: SLF001 - shared connection by design
             self.db._conn.executescript(SCHEMA)
+            existing = {
+                row[1]
+                for row in self.db._conn.execute("PRAGMA table_info(works)").fetchall()
+            }
+            for column, ddl in (
+                ("title_ar", "TEXT NOT NULL DEFAULT ''"),
+                ("overview_ar", "TEXT NOT NULL DEFAULT ''"),
+                ("genres_ar", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if column not in existing:
+                    self.db._conn.execute(f"ALTER TABLE works ADD COLUMN {column} {ddl}")
             self.db._conn.commit()
 
     def _rows(self, sql: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
@@ -248,9 +285,12 @@ class UnifiedCatalog:
             for catalog in catalogs[:max_catalogs_per_addon]:
                 if not isinstance(catalog, dict):
                     continue
-                media_type = str(catalog.get("type") or "").strip()
+                media_type = normalize_media_type(str(catalog.get("type") or ""))
                 catalog_id = str(catalog.get("id") or "").strip()
                 if not media_type or not catalog_id:
+                    continue
+                if media_type in EXCLUDED_MEDIA_TYPES:
+                    skipped += 1
                     continue
                 extra = catalog.get("extra") or []
                 needs_search = any(
@@ -285,9 +325,27 @@ class UnifiedCatalog:
         total = sum(counts.values())
         done = counts.get("done", 0)
         failed = counts.get("failed", 0)
-        works_total = self._scalar("SELECT COUNT(*) FROM works") or 0
-        episodes_total = self._scalar("SELECT COUNT(*) FROM episodes") or 0
-        sources_total = self._scalar("SELECT COUNT(*) FROM work_sources") or 0
+        works_total = self._scalar(
+            f"SELECT COUNT(*) FROM works WHERE media_type NOT IN {_EXCLUDED_SQL}"
+        ) or 0
+        works_excluded = self._scalar(
+            f"SELECT COUNT(*) FROM works WHERE media_type IN {_EXCLUDED_SQL}"
+        ) or 0
+        episodes_total = self._scalar(
+            "SELECT COUNT(*) FROM episodes e JOIN works w ON w.work_id = e.work_id "
+            f"WHERE w.media_type NOT IN {_EXCLUDED_SQL}"
+        ) or 0
+        sources_total = self._scalar(
+            "SELECT COUNT(*) FROM work_sources s JOIN works w ON w.work_id = s.work_id "
+            f"WHERE w.media_type NOT IN {_EXCLUDED_SQL}"
+        ) or 0
+        by_type = {
+            normalize_media_type(row["type"]): row["c"]
+            for row in self._rows(
+                f"SELECT {_TYPE_EXPR} AS type, COUNT(*) AS c FROM works "
+                f"WHERE media_type NOT IN {_EXCLUDED_SQL} GROUP BY type"
+            )
+        }
         return {
             "tasks_total": total,
             "tasks_done": done,
@@ -295,8 +353,11 @@ class UnifiedCatalog:
             "tasks_pending": counts.get("pending", 0) + counts.get("running", 0),
             "progress_percent": round((done / total) * 100, 2) if total else 0.0,
             "works_total": works_total,
+            "works_excluded": works_excluded,
             "episodes_total": episodes_total,
             "work_sources_total": sources_total,
+            "by_type": by_type,
+            "excluded_types": list(EXCLUDED_MEDIA_TYPES),
             "running": bool(self._task and not self._task.done()),
             "seeded_at": self.db.get_meta("cache_seeded_at"),
             "last_error": self.db.get_meta("cache_last_error"),
@@ -309,24 +370,41 @@ class UnifiedCatalog:
         limit: int = 20,
         offset: int = 0,
     ) -> dict[str, Any]:
-        clauses: list[str] = []
+        clauses: list[str] = [f"media_type NOT IN {_EXCLUDED_SQL}"]
         params: list[Any] = []
         if q:
-            clauses.append("(title LIKE ? OR dedupe_key LIKE ?)")
+            clauses.append("(title LIKE ? OR title_ar LIKE ? OR dedupe_key LIKE ?)")
             like = f"%{q.strip()}%"
-            params.extend([like, f"%{normalize_title(q)}%"])
+            params.extend([like, like, f"%{normalize_title(q)}%"])
         if media_type:
-            clauses.append("media_type = ?")
-            params.append(media_type)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            wanted = normalize_media_type(media_type)
+            clauses.append(f"{_TYPE_EXPR} = ?")
+            params.append(wanted)
+        where = f"WHERE {' AND '.join(clauses)}"
         total = self._scalar(f"SELECT COUNT(*) FROM works {where}", params) or 0
         rows = self._rows(
             f"SELECT * FROM works {where} ORDER BY episode_count DESC, updated_at DESC LIMIT ? OFFSET ?",
             [*params, int(limit), int(offset)],
         )
         for row in rows:
-            row["genres"] = _json_list(row.get("genres"))
+            self._format_work_row(row)
         return {"total": total, "limit": limit, "offset": offset, "works": rows}
+
+    def _format_work_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Normalize media type and expose Arabic genres/title fields."""
+        row["media_type"] = normalize_media_type(row.get("media_type"))
+        original = _json_list(row.get("genres"))
+        arabic = _json_list(row.get("genres_ar"))
+        if not arabic and original:
+            arabic = translate_genres([str(g) for g in original])
+        row["genres_ar"] = arabic
+        row["genres_original"] = original
+        row["genres"] = arabic or original
+        if not row.get("title_ar") and has_arabic(row.get("title")):
+            row["title_ar"] = row.get("title") or ""
+        row.setdefault("title_ar", "")
+        row.setdefault("overview_ar", "")
+        return row
 
     def episodes_for(self, work_id: str, limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
         return self._rows(
@@ -334,6 +412,126 @@ class UnifiedCatalog:
             "ORDER BY season, episode, source LIMIT ? OFFSET ?",
             (work_id, int(limit), int(offset)),
         )
+
+    # ---------------------------------------------------- cleanup/localization
+    def normalize_media_types(self) -> dict[str, int]:
+        """Merge ``tv`` rows into ``series`` (same type) and normalize their keys."""
+        rows = self._rows(
+            "SELECT * FROM works WHERE media_type = 'tv' OR dedupe_key LIKE 'tv::%' ORDER BY work_id"
+        )
+        merged = 0
+        renamed = 0
+        now = now_iso()
+        for row in rows:
+            old_id = row["work_id"]
+            old_key = row["dedupe_key"] or ""
+            if old_key.startswith("tv::"):
+                new_key = "series::" + old_key[4:]
+            else:
+                new_key = old_key
+            if new_key == old_key and row.get("media_type") == "series":
+                continue
+            new_id = work_id_for(new_key)
+            target = self._scalar("SELECT work_id FROM works WHERE work_id = ?", (new_id,)) if new_id != old_id else old_id
+            if new_id != old_id and target:
+                self._write(
+                    "INSERT OR IGNORE INTO work_sources (work_id, addon_id, source_name, meta_id, meta_type, url, updated_at) "
+                    "SELECT ?, addon_id, source_name, meta_id, CASE WHEN meta_type = 'tv' THEN 'series' ELSE meta_type END, url, updated_at "
+                    "FROM work_sources WHERE work_id = ?",
+                    (new_id, old_id),
+                )
+                self._write(
+                    "INSERT OR IGNORE INTO episodes (work_id, season, episode, title, released, source, updated_at) "
+                    "SELECT ?, season, episode, title, released, source, updated_at FROM episodes WHERE work_id = ?",
+                    (new_id, old_id),
+                )
+                self._write("DELETE FROM work_sources WHERE work_id = ?", (old_id,))
+                self._write("DELETE FROM episodes WHERE work_id = ?", (old_id,))
+                self._write("DELETE FROM works WHERE work_id = ?", (old_id,))
+                self._write(
+                    "UPDATE works SET media_type = 'series', year = COALESCE(year, ?), "
+                    "poster = CASE WHEN poster = '' THEN ? ELSE poster END, "
+                    "description = CASE WHEN description = '' THEN ? ELSE description END, "
+                    "genres = CASE WHEN genres IN ('', '[]') THEN ? ELSE genres END, "
+                    "genres_ar = CASE WHEN genres_ar IN ('', '[]') THEN ? ELSE genres_ar END, "
+                    "rating = COALESCE(rating, ?), "
+                    "title_ar = CASE WHEN title_ar = '' THEN ? ELSE title_ar END, "
+                    "overview_ar = CASE WHEN overview_ar = '' THEN ? ELSE overview_ar END, "
+                    "updated_at = ? WHERE work_id = ?",
+                    (
+                        row.get("year"), row.get("poster") or "", row.get("description") or "",
+                        row.get("genres") or "[]", row.get("genres_ar") or "[]",
+                        row.get("rating"), row.get("title_ar") or "", row.get("overview_ar") or "",
+                        now, new_id,
+                    ),
+                )
+                self._refresh_counts(new_id)
+                merged += 1
+            else:
+                self._write(
+                    "UPDATE work_sources SET work_id = ?, meta_type = CASE WHEN meta_type = 'tv' THEN 'series' ELSE meta_type END "
+                    "WHERE work_id = ?",
+                    (new_id, old_id),
+                )
+                self._write("UPDATE episodes SET work_id = ? WHERE work_id = ?", (new_id, old_id))
+                self._write(
+                    "UPDATE works SET work_id = ?, dedupe_key = ?, media_type = 'series' WHERE work_id = ?",
+                    (new_id, new_key, old_id),
+                )
+                self._refresh_counts(new_id)
+                renamed += 1
+        if rows:
+            self._commit()
+        return {"merged": merged, "renamed": renamed}
+
+    def backfill_localization(self) -> int:
+        """Fill Arabic genres and Arabic titles for every work (idempotent)."""
+        rows = self._rows(
+            "SELECT work_id, title, genres, genres_ar, title_ar FROM works"
+        )
+        changed = 0
+        for row in rows:
+            updates: dict[str, Any] = {}
+            genres = _json_list(row.get("genres"))
+            genres_ar = _json_list(row.get("genres_ar"))
+            if genres and not genres_ar:
+                updates["genres_ar"] = json.dumps(translate_genres([str(g) for g in genres]), ensure_ascii=False)
+            if not row.get("title_ar") and has_arabic(row.get("title")):
+                updates["title_ar"] = row.get("title") or ""
+            if not updates:
+                continue
+            assignments = ", ".join(f"{column} = ?" for column in updates)
+            self._write(
+                f"UPDATE works SET {assignments} WHERE work_id = ?",
+                [*updates.values(), row["work_id"]],
+            )
+            changed += 1
+        if changed:
+            self._commit()
+        return changed
+
+    def update_work_arabic(
+        self,
+        work_id: str,
+        title_ar: str = "",
+        overview_ar: str = "",
+    ) -> bool:
+        """Persist Arabic fields for one work when they are still empty."""
+        updates: dict[str, Any] = {}
+        if title_ar:
+            updates["title_ar"] = title_ar
+        if overview_ar:
+            updates["overview_ar"] = overview_ar
+        if not updates:
+            return False
+        sets = []
+        params: list[Any] = []
+        for column, value in updates.items():
+            sets.append(f"{column} = CASE WHEN {column} = '' THEN ? ELSE {column} END")
+            params.append(value)
+        self._write(f"UPDATE works SET {', '.join(sets)} WHERE work_id = ?", [*params, work_id])
+        self._commit()
+        return True
 
     def bootstrap_sections(self, limit: int = 20) -> list[dict[str, Any]]:
         """Sections served straight from the cache while the queue keeps filling."""
@@ -345,23 +543,30 @@ class UnifiedCatalog:
         ]
         for section_id, title, order in picks:
             rows = self._rows(
-                f"SELECT * FROM works WHERE title != '' ORDER BY {order} LIMIT ?", (int(limit),)
+                "SELECT * FROM works WHERE title != '' "
+                f"AND media_type NOT IN {_EXCLUDED_SQL} ORDER BY {order} LIMIT ?",
+                (int(limit),),
             )
-            cards = [
-                {
-                    "id": row["work_id"],
-                    "source": "cache",
-                    "source_name": "الكاتالوج الموحد",
-                    "title": row["title"],
-                    "poster": row["poster"] or "",
-                    "description": row["description"] or "",
-                    "type": row["media_type"] or "movie",
-                    "year": row["year"],
-                    "episodes": row["episode_count"],
-                    "sources": row["sources_count"],
-                }
-                for row in rows
-            ]
+            cards = []
+            for row in rows:
+                self._format_work_row(row)
+                cards.append(
+                    {
+                        "id": row["work_id"],
+                        "source": "cache",
+                        "source_name": "الكاتالوج الموحد",
+                        "title": row["title"],
+                        "title_ar": row.get("title_ar") or "",
+                        "poster": row["poster"] or "",
+                        "description": row["description"] or "",
+                        "overview_ar": row.get("overview_ar") or "",
+                        "type": row["media_type"] or "movie",
+                        "genres": row.get("genres") or [],
+                        "year": row["year"],
+                        "episodes": row["episode_count"],
+                        "sources": row["sources_count"],
+                    }
+                )
             sections.append({"id": section_id, "title": title, "items": cards})
         return sections
 
@@ -471,7 +676,7 @@ class UnifiedCatalog:
                 if not isinstance(meta, dict):
                     continue
                 self._upsert_work(meta, task)
-                if queued_meta < meta_budget and str(meta.get("type") or "") in ("series", "anime", "tv"):
+                if queued_meta < meta_budget and normalize_media_type(str(meta.get("type") or "")) in ("series", "anime"):
                     queued_meta += self._queue_meta(meta, task)
             self._commit()
             return {"ok": True, "error": None, "items": len(metas)}
@@ -508,9 +713,12 @@ class UnifiedCatalog:
 
     def _upsert_work(self, meta: dict[str, Any], task: dict[str, Any], keep_task_source: bool = False) -> str:
         title = str(meta.get("name") or meta.get("title") or "").strip()
-        media_type = str(meta.get("type") or task.get("media_type") or "").strip().lower()
+        media_type = normalize_media_type(str(meta.get("type") or task.get("media_type") or ""))
         meta_id = str(meta.get("id") or task.get("meta_id") or "").strip()
         if not title or is_junk_title(title):
+            return ""
+        if media_type in EXCLUDED_MEDIA_TYPES:
+            # Excluded types stay out of the cache entirely.
             return ""
         year = parse_year(meta.get("releaseInfo"), meta.get("year"))
         key = dedupe_key(title, year, media_type)
@@ -519,6 +727,9 @@ class UnifiedCatalog:
         description = str(meta.get("description") or "").strip()[:2000]
         genres = meta.get("genres") or meta.get("genre") or []
         genres = [str(g) for g in genres] if isinstance(genres, list) else []
+        genres_ar = translate_genres(genres)
+        title_ar = str(meta.get("title_ar") or (title if has_arabic(title) else "")).strip()
+        overview_ar = str(meta.get("overview_ar") or "").strip()
         rating = meta.get("imdbRating")
         try:
             rating = float(rating) if rating not in (None, "") else None
@@ -529,19 +740,22 @@ class UnifiedCatalog:
         anilist_id = str(meta.get("anilist_id") or "").strip()
         now = now_iso()
         self._write(
-            "INSERT INTO works (work_id, dedupe_key, title, year, media_type, poster, description, genres, rating, imdb_id, tmdb_id, anilist_id, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO works (work_id, dedupe_key, title, year, media_type, poster, description, genres, rating, imdb_id, tmdb_id, anilist_id, title_ar, overview_ar, genres_ar, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(work_id) DO UPDATE SET "
             "year = COALESCE(works.year, excluded.year), "
             "poster = CASE WHEN works.poster = '' THEN excluded.poster ELSE works.poster END, "
             "description = CASE WHEN works.description = '' THEN excluded.description ELSE works.description END, "
             "genres = CASE WHEN works.genres IN ('', '[]') THEN excluded.genres ELSE works.genres END, "
+            "genres_ar = CASE WHEN works.genres_ar IN ('', '[]') THEN excluded.genres_ar ELSE works.genres_ar END, "
+            "title_ar = CASE WHEN works.title_ar = '' THEN excluded.title_ar ELSE works.title_ar END, "
+            "overview_ar = CASE WHEN works.overview_ar = '' THEN excluded.overview_ar ELSE works.overview_ar END, "
             "rating = COALESCE(works.rating, excluded.rating), "
             "imdb_id = CASE WHEN works.imdb_id = '' THEN excluded.imdb_id ELSE works.imdb_id END, "
             "tmdb_id = CASE WHEN works.tmdb_id = '' THEN excluded.tmdb_id ELSE works.tmdb_id END, "
             "anilist_id = CASE WHEN works.anilist_id = '' THEN excluded.anilist_id ELSE works.anilist_id END, "
             "updated_at = excluded.updated_at",
-            (work_id, key, title, year, media_type, poster, description, json.dumps(genres), rating, imdb_id, tmdb_id, anilist_id, now),
+            (work_id, key, title, year, media_type, poster, description, json.dumps(genres), rating, imdb_id, tmdb_id, anilist_id, title_ar, overview_ar, json.dumps(genres_ar, ensure_ascii=False), now),
         )
         if meta_id:
             source_url = ""
@@ -575,7 +789,7 @@ class UnifiedCatalog:
 
     def _store_episodes(self, meta: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]]:
         title = str(meta.get("name") or meta.get("title") or "").strip()
-        media_type = str(meta.get("type") or "").strip().lower()
+        media_type = normalize_media_type(str(meta.get("type") or ""))
         key = dedupe_key(title, parse_year(meta.get("releaseInfo"), meta.get("year")), media_type)
         work_id = work_id_for(key)
         if not self._scalar("SELECT 1 FROM works WHERE work_id = ?", (work_id,)):

@@ -100,6 +100,7 @@ class MediaCard(BaseModel):
     title_ar: str = Field(default="", description="Arabic title from AniList/Jikan/Kitsu (when available)")
     overview_ar: str = Field(default="", description="Arabic overview from AniList/Jikan/Kitsu (when available)")
     score: float | None = Field(default=None, description="Rating score (0-100) from AniList/Jikan/Kitsu")
+    genres: list[str] = Field(default_factory=list, description="Arabic genres when available")
 
 
 class ProviderStatus(BaseModel):

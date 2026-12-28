@@ -51,15 +51,26 @@ def load_cache(catalog: UnifiedCatalog, path: str | Path, force: bool = False) -
 
     inserted = {table: 0 for table in TABLES}
     batch: list[tuple[str, list[dict[str, Any]]]] = []
-    columns: dict[str, list[str]] = {}
-    statements: dict[str, str] = {}
+    # Use the live table columns so older snapshots without new columns still load.
+    columns: dict[str, list[str]] = {
+        table: [row[1] for row in catalog.db._conn.execute(f"PRAGMA table_info({table})").fetchall()]  # noqa: SLF001
+        for table in TABLES
+    }
+    statements: dict[str, str] = {
+        table: f"INSERT OR REPLACE INTO {table} ({','.join(cols)}) VALUES ({','.join('?' for _ in cols)})"
+        for table, cols in columns.items()
+    }
+    defaults = {"genres_ar": "[]"}
+
+    def _row_tuple(row: dict[str, Any], cols: list[str]) -> tuple[Any, ...]:
+        return tuple(row.get(col, defaults.get(col, "")) for col in cols)
 
     def flush() -> None:
         nonlocal batch
         for table, rows in batch:
             cols = columns[table]
             sql = statements[table]
-            payload = [tuple(row[col] for col in cols) for row in rows]
+            payload = [_row_tuple(row, cols) for row in rows]
             with catalog.db._lock:  # noqa: SLF001 - shared connection by design
                 catalog.db._conn.executemany(sql, payload)
             inserted[table] += len(rows)
@@ -79,12 +90,6 @@ def load_cache(catalog: UnifiedCatalog, path: str | Path, force: bool = False) -
             row = record.get("r")
             if table not in pending or not isinstance(row, dict) or not row:
                 continue
-            if table not in columns:
-                columns[table] = list(row.keys())
-                placeholders = ",".join("?" for _ in columns[table])
-                statements[table] = (
-                    f"INSERT OR REPLACE INTO {table} ({','.join(columns[table])}) VALUES ({placeholders})"
-                )
             pending[table].append(row)
             if len(pending[table]) >= BATCH:
                 batch.append((table, pending[table]))

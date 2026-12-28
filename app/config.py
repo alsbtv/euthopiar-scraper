@@ -83,6 +83,7 @@ class Settings:
     deepseek_api_key: str | None = field(default_factory=lambda: os.getenv("DEEPSEEK_API_KEY") or None)
     deepseek_token: str | None = field(default_factory=lambda: os.getenv("DEEPSEEK_TOKEN") or None)
     assistant_timeout: float = field(default_factory=lambda: _float("ASSISTANT_TIMEOUT_SECONDS", 10.0))
+    translate_enabled: bool = field(default_factory=lambda: _bool("TRANSLATE_ENABLED", True))
     deepseek_base_url: str = field(
         default_factory=lambda: os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
     )
