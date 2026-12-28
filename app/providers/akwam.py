@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from selectolax.lexbor import LexborHTMLParser
 
-from .base import BaseProvider
+from .base import BaseProvider, extract_subtitle_links
 from .http import ProviderError
 
 BASE_URL = "https://akwam.ss"
@@ -181,3 +181,27 @@ class AkwamProvider(BaseProvider):
         if not results:
             raise ProviderError("akwam: no video sources found on the watch page")
         return results
+
+    # -------------------------------------------------------------- subtitles
+
+    async def _subtitle_pages(self, target: dict[str, Any]) -> list[tuple[str, str]]:
+        """Scan the episode page, its watch page and download pages for subtitle files."""
+        pages = await super()._subtitle_pages(target)
+        if not pages:
+            return []
+        base, text = pages[0]
+        tree = LexborHTMLParser(text)
+        extras: list[str] = []
+        show = tree.css_first("a.link-show")
+        if show is not None and show.attributes.get("href"):
+            extras.append(urljoin(base, (show.attributes.get("href") or "").strip()))
+        for href in re.findall(r'href="(https://akwam\.ss/download/[^"]+)"', text):
+            if href not in extras:
+                extras.append(href)
+        for url in extras[:4]:
+            try:
+                extra_text, extra_final = await self._get(url, headers={"Referer": base})
+            except ProviderError:
+                continue
+            pages.append((extra_final or url, extra_text))
+        return pages

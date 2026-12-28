@@ -97,6 +97,9 @@ class MediaCard(BaseModel):
     type: str = Field(default="anime", description="anime | movie | series")
     url: str = ""
     lang: str = ""
+    title_ar: str = Field(default="", description="Arabic title from AniList/Jikan/Kitsu (when available)")
+    overview_ar: str = Field(default="", description="Arabic overview from AniList/Jikan/Kitsu (when available)")
+    score: float | None = Field(default=None, description="Rating score (0-100) from AniList/Jikan/Kitsu")
 
 
 class ProviderStatus(BaseModel):
@@ -141,6 +144,9 @@ class TitleDetail(BaseModel):
     type: str = "anime"
     url: str = ""
     episodes: list[EpisodeItem] = Field(default_factory=list)
+    title_ar: str = Field(default="", description="Arabic title from AniList/Jikan/Kitsu (when available)")
+    overview_ar: str = Field(default="", description="Arabic overview from AniList/Jikan/Kitsu (when available)")
+    score: float | None = Field(default=None, description="Rating score (0-100) from AniList/Jikan/Kitsu")
 
 
 class SearchResponse(BaseModel):
@@ -249,8 +255,10 @@ class AssistantRequest(BaseModel):
 class AssistantResponse(BaseModel):
     reply: str
     model: str
+    provider: str = Field(default="", description="Provider that produced the reply: deepseek | pollinations | pollinations-get | local-index")
     usage: dict[str, Any] = Field(default_factory=dict)
     disabled: bool = False
+    fallback_errors: list[str] = Field(default_factory=list)
 
 
 # ----------------------------------------------------------------------- admin

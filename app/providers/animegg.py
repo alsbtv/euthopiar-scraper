@@ -201,3 +201,29 @@ class AnimeGGProvider(BaseProvider):
         if not results:
             raise ProviderError("animegg: no playable video sources found on the episode page")
         return results
+
+    # -------------------------------------------------------------- subtitles
+
+    async def _subtitle_pages(self, target: dict[str, Any]) -> list[tuple[str, str]]:
+        """Scan the episode page, its embed players and the download page for subtitle files."""
+        pages = await super()._subtitle_pages(target)
+        if not pages:
+            return []
+        base, text = pages[0]
+        tree = LexborHTMLParser(text)
+        extras: list[str] = []
+        for iframe in tree.css("iframe")[:4]:
+            src = (iframe.attributes.get("src") or "").strip()
+            if src:
+                extras.append(urljoin(base, src))
+        # AnimeGG exposes a download page per embed id (e.g. /download/25881/).
+        download_ids = set(re.findall(r"/embed/(\d+)", base + " " + text))
+        for embed_id in list(download_ids)[:2]:
+            extras.append(f"{self.base_url}/download/{embed_id}/")
+        for url in extras:
+            try:
+                extra_text, extra_final = await self._get(url, headers={"Referer": base})
+            except ProviderError:
+                continue
+            pages.append((extra_final or url, extra_text))
+        return pages

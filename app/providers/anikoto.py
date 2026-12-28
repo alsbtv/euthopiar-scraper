@@ -10,10 +10,12 @@ from urllib.parse import quote, urljoin, urlparse
 
 from selectolax.lexbor import LexborHTMLParser
 
-from .base import BaseProvider
+from .base import BaseProvider, subtitle_lang_from_url
 from .http import ProviderError
 
 BASE_URL = "https://anikototv.bz"
+_MEGAPLAY_ID_RE = re.compile(r"megaplay\.buzz/(?:videojs/)?stream/[^/]+/(\d+)/", re.IGNORECASE)
+_TRACK_LANG = {"arabic": "ar", "english": "en", "french": "fr", "spanish": "es", "german": "de", "italian": "it", "portuguese": "pt", "russian": "ru", "turkish": "tr"}
 _EP_SUFFIX = re.compile(r"/ep-(\d+(?:\.\d+)?)$", re.IGNORECASE)
 _M3U8_RE = re.compile(r"""https?://[^"'\s\\]+\.m3u8[^"'\s\\]*""", re.IGNORECASE)
 
@@ -280,3 +282,72 @@ class AnikotoProvider(BaseProvider):
         if not results:
             raise ProviderError("anikoto: no playable servers found for this episode")
         return results
+
+    # -------------------------------------------------------------- subtitles
+
+    async def subtitles(self, target: dict[str, Any]) -> list[dict[str, Any]]:
+        """Resolve real subtitle tracks from the episode's player (MegaPlay getSources).
+
+        Anikoto embeds episodes on megaplay.buzz; that player API returns the
+        episode's .vtt tracks (Arabic, English, ...). If the player has no tracks,
+        fall back to scanning the episode page for .vtt/.srt/.zip links.
+        """
+        tracks: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        embed_urls: list[str] = []
+        try:
+            links = await self.resolve(target)
+            embed_urls = [
+                str(link.get("url") or "")
+                for link in links
+                if "megaplay" in str(link.get("url") or "").lower()
+            ]
+        except ProviderError:
+            embed_urls = []
+        # Prefer the subtitled version, then dubbed/best servers.
+        embed_urls.sort(key=lambda u: 0 if "/sub" in u.lower() else 1)
+        seen_ids: set[str] = set()
+        for embed_url in embed_urls:
+            match = _MEGAPLAY_ID_RE.search(embed_url)
+            if not match or match.group(1) in seen_ids:
+                continue
+            seen_ids.add(match.group(1))
+            if len(seen_ids) > 2:
+                break
+            try:
+                payload = await self._get_json(
+                    f"https://megaplay.buzz/stream/getSourcesNew?id={match.group(1)}",
+                    headers={"Referer": embed_url, "X-Requested-With": "XMLHttpRequest"},
+                )
+            except ProviderError:
+                continue
+            for track in (payload or {}).get("tracks") or []:
+                if not isinstance(track, dict):
+                    continue
+                track_kind = str(track.get("kind") or "").strip().lower()
+                if track_kind and track_kind not in ("captions", "subtitles", "subtitle"):
+                    continue
+                if "thumbnail" in str(track.get("label") or "").lower():
+                    continue
+                file_url = str(track.get("file") or "").strip()
+                if not file_url or file_url in seen:
+                    continue
+                if not file_url.startswith(("http://", "https://")):
+                    continue
+                if not re.search(r"\.(?:vtt|srt|ass)(?:\?|$)", file_url, re.IGNORECASE):
+                    continue
+                seen.add(file_url)
+                label = str(track.get("label") or track.get("kind") or "Subtitle").strip()
+                lang = _TRACK_LANG.get(label.lower()) or subtitle_lang_from_url(file_url)
+                tracks.append(
+                    {
+                        "url": file_url,
+                        "lang": lang,
+                        "label": label,
+                        "source": self.key,
+                        "headers": {"Referer": "https://megaplay.buzz/"},
+                    }
+                )
+        if tracks:
+            return tracks
+        return await super().subtitles(target)

@@ -5,11 +5,44 @@ from __future__ import annotations
 import asyncio
 import difflib
 import json
+import re
 from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
 from ..normalize import format_episode_label, normalize_title, parse_season_episode, season_key
 from .http import HttpClient, ProviderBlocked, ProviderError, looks_blocked
+
+
+_SUBTITLE_URL_RE = re.compile(
+    r"""(?:https?:)?//[^\s"'<>\\]+?\.(?:vtt|srt|zip)(?:\?[^\s"'<>\\]*)?""",
+    re.IGNORECASE,
+)
+
+
+def extract_subtitle_links(text: str, base_url: str) -> list[str]:
+    """Extract absolute .vtt/.srt/.zip URLs from page HTML."""
+    found: list[str] = []
+    for match in _SUBTITLE_URL_RE.findall(text or ""):
+        url = match.strip()
+        if url.startswith("//"):
+            url = "https:" + url
+        url = urljoin(base_url, url)
+        if url not in found:
+            found.append(url)
+    return found
+
+
+def subtitle_lang_from_url(url: str) -> str:
+    lower = url.lower()
+    for code, markers in (
+        ("ar", ("ara", "arabic", "ar-", "_ar", "عرب")),
+        ("en", ("eng", "english", "en-", "_en")),
+        ("fr", ("fre", "french", "fra")),
+        ("es", ("spa", "spanish")),
+    ):
+        if any(marker in lower for marker in markers):
+            return code
+    return ""
 
 
 class BaseProvider:
@@ -181,15 +214,41 @@ class BaseProvider:
         return await self.links(self.strip_id(chosen["url"]))
 
     async def subtitles(self, target: dict[str, Any]) -> list[dict[str, Any]]:
+        """Find external subtitle files (.vtt/.srt/.zip) linked inside the episode pages."""
         tracks: list[dict[str, Any]] = []
+        seen: set[str] = set()
         try:
-            for link in await self.resolve(target):
-                url = link["url"].lower()
-                if url.endswith(".vtt") or url.endswith(".srt"):
-                    tracks.append({"url": link["url"], "lang": "en", "label": link.get("label") or "Subtitle"})
+            pages = await self._subtitle_pages(target)
         except ProviderError:
-            pass
+            pages = []
+        for base, text in pages:
+            for url in extract_subtitle_links(text, base):
+                if url in seen:
+                    continue
+                seen.add(url)
+                tracks.append({"url": url, "lang": subtitle_lang_from_url(url), "label": "Subtitle", "source": self.key})
         return tracks
+
+    async def _subtitle_pages(self, target: dict[str, Any]) -> list[tuple[str, str]]:
+        """Return (base_url, html) pages to scan for subtitle links."""
+        url = (target.get("url") or "").strip()
+        if not url:
+            title = (target.get("title") or "").strip()
+            if not title:
+                return []
+            found = await self.search(title, limit=5)
+            if not found:
+                return []
+            ref = self.strip_id(found[0]["id"])
+            episodes = await self.episodes(ref)
+            if not episodes:
+                return []
+            url = episodes[0]["url"]
+        url = self.strip_id(url)
+        if not url.startswith("http"):
+            url = self.abs(url)
+        text, final = await self._get(url)
+        return [(final or url, text)]
 
     def search_url(self, path: str, query: str) -> str:
         sep = "&" if "?" in path else "?"

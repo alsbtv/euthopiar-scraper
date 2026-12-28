@@ -18,6 +18,7 @@ from .db import Database, now_iso
 from .fetch import Fetcher
 from .images import ImageSigner
 from .jobs import JobManager
+from .metadata import MetadataService
 from .normalize import normalize_title
 from .providers.base import ProviderBlocked, ProviderError
 from .providers.registry import PROVIDER_NAMES, build_providers
@@ -71,8 +72,9 @@ def create_app(
     if providers is None:
         providers = build_providers() if settings.providers_enabled else {}
     signer = ImageSigner(settings)
+    metadata = MetadataService(settings, db=db)
     resolver = resolver or Resolver(providers=providers, db=db, ttl=settings.resolver_ttl)
-    assistant = assistant or AssistantService(settings)
+    assistant = assistant or AssistantService(settings, db=db, providers=providers, metadata=metadata)
     schedule_service = schedule_service or ScheduleService(settings, providers=providers)
     jobs = JobManager(db, scanner, settings, providers=providers, turso=turso)
 
@@ -94,6 +96,7 @@ def create_app(
         app.state.providers = providers
         app.state.resolver = resolver
         app.state.jobs = jobs
+        app.state.metadata = metadata
 
         latest = db.get_latest_scan()
         if latest and latest.get("status") == "running":
@@ -359,6 +362,22 @@ def create_app(
         details = dict(details)
         details["poster"] = signer.sign(details.get("poster") or None)
         details["episodes"] = episodes
+        details.setdefault("title_ar", "")
+        details.setdefault("overview_ar", "")
+        details.setdefault("score", None)
+        try:
+            meta = await asyncio.wait_for(
+                metadata.enrich(details.get("title") or "", source_title=details.get("title") or "", translate=True),
+                timeout=14,
+            )
+            if meta.get("title_ar"):
+                details["title_ar"] = meta["title_ar"]
+            if meta.get("overview_ar"):
+                details["overview_ar"] = meta["overview_ar"]
+            if meta.get("score") is not None:
+                details["score"] = meta["score"]
+        except Exception:
+            pass
         return details
 
     @app.get("/search", response_model=SearchResponse)
@@ -387,6 +406,32 @@ def create_app(
         groups = await asyncio.gather(*(_run(name) for name in selected)) if selected else []
         for group in groups:
             results.extend(group)
+
+        # Enrich the top results with AniList/Jikan/Kitsu metadata (Arabic fields + score).
+        for row in results:
+            row.setdefault("title_ar", "")
+            row.setdefault("overview_ar", "")
+            row.setdefault("score", None)
+        semaphore = asyncio.Semaphore(6)
+
+        async def _enrich(row: dict[str, Any]) -> None:
+            async with semaphore:
+                try:
+                    meta = await asyncio.wait_for(
+                        metadata.enrich(row.get("title") or "", source_title=row.get("title") or "", translate=True),
+                        timeout=14,
+                    )
+                except Exception:
+                    return
+            if meta.get("title_ar"):
+                row["title_ar"] = meta["title_ar"]
+            if meta.get("overview_ar"):
+                row["overview_ar"] = meta["overview_ar"]
+            if meta.get("score") is not None:
+                row["score"] = meta["score"]
+
+        if results:
+            await asyncio.gather(*(_enrich(row) for row in results[:12]))
         results = _sign_cards(results)
 
         total = 0
@@ -461,8 +506,6 @@ def create_app(
 
     @app.post("/assistant/chat", response_model=AssistantResponse)
     async def assistant_chat(payload: AssistantRequest) -> dict[str, Any]:
-        if not assistant.enabled:
-            raise HTTPException(status_code=503, detail="assistant disabled: DEEPSEEK_API_KEY is not set")
         history = [turn.model_dump() for turn in payload.history]
         try:
             return await assistant.chat(payload.message, history)

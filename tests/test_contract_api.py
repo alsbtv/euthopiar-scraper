@@ -224,6 +224,7 @@ def test_content_contract_endpoints(tmp_path, make_settings):
         assert chat.status_code == 200
         assert chat.json()["reply"] == "مرحبا بك في Euthopiar"
         assert chat.json()["model"] == "deepseek-chat"
+        assert chat.json()["provider"] == "deepseek"
         assert chat.json()["disabled"] is False
 
 
@@ -262,7 +263,14 @@ def test_missing_keys_disable_endpoints_but_startup_works(tmp_path, make_setting
     db = Database(settings.db_path)
     fetcher = FakeFetcher({})
     scanner = Scanner(db, fetcher, settings)
-    app = create_app(settings=settings, fetcher=fetcher, scanner=scanner, providers={})
+
+    async def no_free_transport(url, headers, timeout):
+        raise RuntimeError("network disabled in tests")
+
+    assistant = AssistantService(settings, db=db, providers={}, free_transport=no_free_transport)
+    app = create_app(
+        settings=settings, fetcher=fetcher, scanner=scanner, providers={}, assistant=assistant
+    )
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
         assert client.get("/home").status_code == 200
@@ -272,9 +280,11 @@ def test_missing_keys_disable_endpoints_but_startup_works(tmp_path, make_setting
         assert "ADMIN_API_KEY" in admin.json()["detail"]
         assert client.post("/admin/jobs/sync", json={}).status_code == 503
 
-        chat = client.post("/assistant/chat", json={"message": "hi"})
-        assert chat.status_code == 503
-        assert "DEEPSEEK_API_KEY" in chat.json()["detail"]
+        # Without any key, the assistant still answers from the local index fallback.
+        chat = client.post("/assistant/chat", json={"message": "وش أشاهد اليوم"})
+        assert chat.status_code == 200
+        assert chat.json()["provider"] == "local-index"
+        assert chat.json()["reply"]
 
         # Without a signing secret, image URLs pass through unchanged.
         home = client.get("/home").json()
