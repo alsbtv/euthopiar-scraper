@@ -388,10 +388,19 @@ class Resolver:
             return result
 
         # Fast sources first; sources under 100 KB/s go last.
+        preferred = parse_quality(request.get("preferred_quality")) if request.get("preferred_quality") else 0
         fast = [item for item in probed if item[2] >= 100000]
         slow = [item for item in probed if item[2] < 100000]
-        fast.sort(key=lambda item: -item[2])
-        slow.sort(key=lambda item: -item[2])
+
+        def _quality_key(item):
+            cand, _ct, bps = item
+            preferred_match = 0 if (preferred and cand.quality_rank == preferred) else 1
+            is_embed = 1 if cand.type in WEBVIEW_TYPES else 0
+            slow = 1 if bps < 100000 else 0
+            return (slow, is_embed, preferred_match, -cand.quality_rank, -bps)
+
+        fast.sort(key=_quality_key)
+        slow.sort(key=_quality_key)
         ordered = fast + slow
 
         chosen, chosen_ct, chosen_bps = ordered[0]
