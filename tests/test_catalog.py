@@ -9,6 +9,7 @@ from app.catalog import (
     UnifiedCatalog,
     catalog_url,
     dedupe_key,
+    is_junk_title,
     manifest_base,
     meta_url,
     parse_year,
@@ -96,6 +97,16 @@ def test_dedupe_key_keeps_arabic_titles_distinct():
 def test_dedupe_key_falls_back_for_empty_title():
     assert dedupe_key("", None, "movie").startswith("movie::")
     assert dedupe_key("!!!", None, "movie").startswith("movie::")
+
+
+def test_junk_titles_are_rejected():
+    assert is_junk_title("Loading...") is True
+    assert is_junk_title("Kinopoisk рейтинг") is True
+    assert is_junk_title("2026 · Venice · In competition") is True
+    assert is_junk_title("12345") is True
+    assert is_junk_title("x") is True
+    assert is_junk_title("Naruto") is False
+    assert is_junk_title("الماسة الحمراء") is False
 
 
 def test_parse_year_reads_release_strings_and_ignores_noise():

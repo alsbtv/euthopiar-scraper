@@ -97,6 +97,26 @@ _SEASON_WORDS = re.compile(
 _DECADE = re.compile(r"\b(19|20)\d{2}\b")
 _BAD_YEAR = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _PUNCT = re.compile(r"[^\w\u0600-\u06FF]+")
+_JUNK_TITLES = {"loading...", "loading", "loading…", "n/a", "na", "none", "null", "test", "undefined"}
+_JUNK_FRAGMENTS = ("рейтинг", "kinopoisk", "rating:", "vote average")
+
+
+def is_junk_title(title: str) -> bool:
+    """Reject placeholder titles some addons return instead of real works."""
+    text = (title or "").strip()
+    if len(text) < 2:
+        return True
+    lower = text.lower()
+    if lower in _JUNK_TITLES:
+        return True
+    if any(fragment in lower for fragment in _JUNK_FRAGMENTS):
+        return True
+    # Some addons use a formatted "2026 · Venice · In competition" row as a title.
+    if text.count("·") >= 1:
+        return True
+    if re.fullmatch(r"[\d\s.:/-]+", text):
+        return True
+    return False
 
 
 def _digest(raw: str) -> str:
@@ -490,7 +510,7 @@ class UnifiedCatalog:
         title = str(meta.get("name") or meta.get("title") or "").strip()
         media_type = str(meta.get("type") or task.get("media_type") or "").strip().lower()
         meta_id = str(meta.get("id") or task.get("meta_id") or "").strip()
-        if not title:
+        if not title or is_junk_title(title):
             return ""
         year = parse_year(meta.get("releaseInfo"), meta.get("year"))
         key = dedupe_key(title, year, media_type)
