@@ -1,0 +1,604 @@
+"""Unified catalog cache built from every indexed addon.
+
+The index (``items``) lists 1500+ addons: Stremio/Nuvio manifests, JS plugin repos,
+Aniyomi extensions and extractors. This module turns that index into real content:
+
+* ``cache_tasks`` is a resumable queue of catalog/meta URLs.
+* ``works`` holds one row per unique title after de-duplication.
+* ``work_sources`` links each work to the addons that expose it.
+* ``episodes`` holds unique season/episode rows per work.
+
+The queue starts as soon as the app asks for content (``/bootstrap`` or ``/home``)
+and keeps running in the background. Every task is bounded, retried a few times and
+stores its own failure reason, so a single dead addon can never stall the queue.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+from typing import Any, Iterable
+
+from .config import Settings
+from .db import Database, now_iso
+from .fetch import Fetcher
+from .normalize import normalize_title
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS cache_tasks (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    url TEXT NOT NULL,
+    source_name TEXT NOT NULL DEFAULT '',
+    addon_id TEXT NOT NULL DEFAULT '',
+    media_type TEXT NOT NULL DEFAULT '',
+    meta_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    items_seen INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cache_tasks_url ON cache_tasks(url);
+CREATE INDEX IF NOT EXISTS idx_cache_tasks_status ON cache_tasks(status);
+
+CREATE TABLE IF NOT EXISTS works (
+    work_id TEXT PRIMARY KEY,
+    dedupe_key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    year INTEGER,
+    media_type TEXT NOT NULL DEFAULT '',
+    poster TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    genres TEXT NOT NULL DEFAULT '[]',
+    rating REAL,
+    episode_count INTEGER NOT NULL DEFAULT 0,
+    sources_count INTEGER NOT NULL DEFAULT 0,
+    imdb_id TEXT NOT NULL DEFAULT '',
+    tmdb_id TEXT NOT NULL DEFAULT '',
+    anilist_id TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_works_key ON works(dedupe_key, media_type);
+CREATE INDEX IF NOT EXISTS idx_works_updated ON works(updated_at);
+CREATE INDEX IF NOT EXISTS idx_works_title ON works(title COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS work_sources (
+    work_id TEXT NOT NULL,
+    addon_id TEXT NOT NULL,
+    source_name TEXT NOT NULL DEFAULT '',
+    meta_id TEXT NOT NULL,
+    meta_type TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (work_id, addon_id, meta_id)
+);
+CREATE INDEX IF NOT EXISTS idx_work_sources_work ON work_sources(work_id);
+
+CREATE TABLE IF NOT EXISTS episodes (
+    work_id TEXT NOT NULL,
+    season INTEGER NOT NULL DEFAULT 0,
+    episode REAL NOT NULL DEFAULT 0,
+    title TEXT NOT NULL DEFAULT '',
+    released TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (work_id, season, episode, source)
+);
+CREATE INDEX IF NOT EXISTS idx_episodes_work ON episodes(work_id);
+"""
+
+_SEASON_WORDS = re.compile(
+    r"\b(?:season|series|part|cour)\s*\d{1,2}\b|\b(?:s|saison)\d{1,2}\b", re.IGNORECASE
+)
+_DECADE = re.compile(r"\b(19|20)\d{2}\b")
+_BAD_YEAR = re.compile(r"\b(19\d{2}|20\d{2})\b")
+_PUNCT = re.compile(r"[^\w\u0600-\u06FF]+")
+
+
+def _digest(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def parse_year(*values: Any) -> int | None:
+    """Return the first plausible release year found in the given values."""
+    for value in values:
+        if isinstance(value, int) and 1900 <= value <= 2100:
+            return value
+        if not isinstance(value, str):
+            continue
+        for match in _BAD_YEAR.finditer(value):
+            year = int(match.group(1))
+            if 1900 <= year <= 2100:
+                return year
+    return None
+
+
+def dedupe_key(title: str, year: int | None = None, media_type: str = "") -> str:
+    """Stable key that merges the same title across addons.
+
+    The title is folded (lowercase, punctuation removed, season words dropped) and
+    combined with the media type. The year is kept only as a secondary signal: two
+    addons often disagree about the year of the same show, so the key itself stays
+    year-free and the year is stored on the row.
+    """
+    text = normalize_title(title or "")
+    text = _SEASON_WORDS.sub(" ", text)
+    text = _PUNCT.sub(" ", text)
+    text = " ".join(text.split())
+    if not text:
+        text = _digest((title or "").strip())[:16]
+    media = (media_type or "").strip().lower()
+    return f"{media}::{text}"
+
+
+def work_id_for(key: str) -> str:
+    return "wrk_" + _digest(key)[:20]
+
+
+def catalog_url(base: str, media_type: str, catalog_id: str, skip: int = 0) -> str:
+    base = base.rstrip("/")
+    if skip:
+        return f"{base}/catalog/{media_type}/{catalog_id}/skip={int(skip)}.json"
+    return f"{base}/catalog/{media_type}/{catalog_id}.json"
+
+
+def meta_url(base: str, media_type: str, meta_id: str) -> str:
+    return f"{base.rstrip('/')}/meta/{media_type}/{meta_id}.json"
+
+
+def manifest_base(repo_url: str) -> str:
+    url = (repo_url or "").strip()
+    for suffix in ("/manifest.json", "manifest.json"):
+        if url.endswith(suffix):
+            return url[: -len(suffix)].rstrip("/")
+    return url.rstrip("/")
+
+
+def _json_list(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+        return value if isinstance(value, list) else []
+    return []
+
+
+class UnifiedCatalog:
+    """Builds and serves one de-duplicated catalog from every indexed addon."""
+
+    def __init__(self, db: Database, fetcher: Fetcher, settings: Settings):
+        self.db = db
+        self.fetcher = fetcher
+        self.settings = settings
+        self._task: asyncio.Task[Any] | None = None
+        self._stop = False
+        self.ensure_schema()
+
+    # --------------------------------------------------------------- storage
+    def ensure_schema(self) -> None:
+        with self.db._lock:  # noqa: SLF001 - shared connection by design
+            self.db._conn.executescript(SCHEMA)
+            self.db._conn.commit()
+
+    def _rows(self, sql: str, params: Iterable[Any] = ()) -> list[dict[str, Any]]:
+        with self.db._lock:  # noqa: SLF001
+            rows = self.db._conn.execute(sql, tuple(params)).fetchall()
+        return [dict(row) for row in rows]
+
+    def _scalar(self, sql: str, params: Iterable[Any] = ()) -> Any:
+        with self.db._lock:  # noqa: SLF001
+            row = self.db._conn.execute(sql, tuple(params)).fetchone()
+        return row[0] if row else None
+
+    def _write(self, sql: str, params: Iterable[Any] = ()) -> None:
+        with self.db._lock:  # noqa: SLF001
+            self.db._conn.execute(sql, tuple(params))
+
+    def _commit(self) -> None:
+        with self.db._lock:  # noqa: SLF001
+            self.db._conn.commit()
+
+    # ------------------------------------------------------------- seed queue
+    def seed_tasks(self, force: bool = False, max_catalogs_per_addon: int = 6) -> dict[str, Any]:
+        """Queue every catalog exposed by every indexed addon."""
+        items = self._rows(
+            "SELECT id, addon_id, name, kind, repo_url, catalogs, types FROM items "
+            "WHERE status = 'ok' ORDER BY name"
+        )
+        created = 0
+        skipped = 0
+        no_catalog = 0
+        now = now_iso()
+        for item in items:
+            base = manifest_base(item.get("repo_url") or "")
+            if not base.startswith("http"):
+                no_catalog += 1
+                continue
+            catalogs = _json_list(item.get("catalogs"))
+            if not catalogs:
+                no_catalog += 1
+                continue
+            for catalog in catalogs[:max_catalogs_per_addon]:
+                if not isinstance(catalog, dict):
+                    continue
+                media_type = str(catalog.get("type") or "").strip()
+                catalog_id = str(catalog.get("id") or "").strip()
+                if not media_type or not catalog_id:
+                    continue
+                extra = catalog.get("extra") or []
+                needs_search = any(
+                    isinstance(entry, dict) and str(entry.get("name") or "") == "search" and entry.get("isRequired")
+                    for entry in extra
+                )
+                if needs_search:
+                    # A required search term means the catalog has no browsable list.
+                    skipped += 1
+                    continue
+                url = catalog_url(base, media_type, catalog_id)
+                task_id = "cat_" + _digest(url)[:20]
+                exists = self._scalar("SELECT 1 FROM cache_tasks WHERE id = ?", (task_id,))
+                if exists and not force:
+                    skipped += 1
+                    continue
+                self._write(
+                    "INSERT INTO cache_tasks (id, kind, url, source_name, addon_id, media_type, created_at, updated_at) "
+                    "VALUES (?, 'catalog', ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET status = 'pending', updated_at = excluded.updated_at",
+                    (task_id, url, item.get("name") or "", item.get("addon_id") or "", media_type, now, now),
+                )
+                created += 1
+        self._commit()
+        self.db.set_meta("cache_seeded_at", now)
+        self.db.set_meta("cache_seed_created", str(created))
+        return {"catalogs_queued": created, "duplicates_skipped": skipped, "addons_without_catalogs": no_catalog}
+
+    # ---------------------------------------------------------------- status
+    def status(self) -> dict[str, Any]:
+        counts = {row["status"]: row["c"] for row in self._rows("SELECT status, COUNT(*) AS c FROM cache_tasks GROUP BY status")}
+        total = sum(counts.values())
+        done = counts.get("done", 0)
+        failed = counts.get("failed", 0)
+        works_total = self._scalar("SELECT COUNT(*) FROM works") or 0
+        episodes_total = self._scalar("SELECT COUNT(*) FROM episodes") or 0
+        sources_total = self._scalar("SELECT COUNT(*) FROM work_sources") or 0
+        return {
+            "tasks_total": total,
+            "tasks_done": done,
+            "tasks_failed": failed,
+            "tasks_pending": counts.get("pending", 0) + counts.get("running", 0),
+            "progress_percent": round((done / total) * 100, 2) if total else 0.0,
+            "works_total": works_total,
+            "episodes_total": episodes_total,
+            "work_sources_total": sources_total,
+            "running": bool(self._task and not self._task.done()),
+            "seeded_at": self.db.get_meta("cache_seeded_at"),
+            "last_error": self.db.get_meta("cache_last_error"),
+        }
+
+    def list_works(
+        self,
+        q: str | None = None,
+        media_type: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if q:
+            clauses.append("(title LIKE ? OR dedupe_key LIKE ?)")
+            like = f"%{q.strip()}%"
+            params.extend([like, f"%{normalize_title(q)}%"])
+        if media_type:
+            clauses.append("media_type = ?")
+            params.append(media_type)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        total = self._scalar(f"SELECT COUNT(*) FROM works {where}", params) or 0
+        rows = self._rows(
+            f"SELECT * FROM works {where} ORDER BY episode_count DESC, updated_at DESC LIMIT ? OFFSET ?",
+            [*params, int(limit), int(offset)],
+        )
+        for row in rows:
+            row["genres"] = _json_list(row.get("genres"))
+        return {"total": total, "limit": limit, "offset": offset, "works": rows}
+
+    def episodes_for(self, work_id: str, limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
+        return self._rows(
+            "SELECT season, episode, title, released, source FROM episodes WHERE work_id = ? "
+            "ORDER BY season, episode, source LIMIT ? OFFSET ?",
+            (work_id, int(limit), int(offset)),
+        )
+
+    def bootstrap_sections(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Sections served straight from the cache while the queue keeps filling."""
+        sections: list[dict[str, Any]] = []
+        picks = [
+            ("trending", "الأكثر حلقات", "episode_count DESC, sources_count DESC"),
+            ("fresh", "أضيف حديثًا", "updated_at DESC"),
+            ("popular", "الأكثر مصادر", "sources_count DESC, episode_count DESC"),
+        ]
+        for section_id, title, order in picks:
+            rows = self._rows(
+                f"SELECT * FROM works WHERE title != '' ORDER BY {order} LIMIT ?", (int(limit),)
+            )
+            cards = [
+                {
+                    "id": row["work_id"],
+                    "source": "cache",
+                    "source_name": "الكاتالوج الموحد",
+                    "title": row["title"],
+                    "poster": row["poster"] or "",
+                    "description": row["description"] or "",
+                    "type": row["media_type"] or "movie",
+                    "year": row["year"],
+                    "episodes": row["episode_count"],
+                    "sources": row["sources_count"],
+                }
+                for row in rows
+            ]
+            sections.append({"id": section_id, "title": title, "items": cards})
+        return sections
+
+    # ---------------------------------------------------------------- worker
+    def kick(self) -> None:
+        """Start the background queue worker once."""
+        if self._task and not self._task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._stop = False
+        self._task = loop.create_task(self._worker(), name="unified-catalog-worker")
+
+    async def _worker(self) -> None:
+        idle_rounds = 0
+        while not self._stop:
+            try:
+                result = await self.run_batch()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # pragma: no cover - defensive
+                self.db.set_meta("cache_last_error", f"{type(exc).__name__}: {exc}")
+                await asyncio.sleep(5)
+                continue
+            if result["processed"] == 0:
+                idle_rounds += 1
+                await asyncio.sleep(min(300, 20 * idle_rounds))
+                if not self.settings.cache_keep_warm and idle_rounds >= 3:
+                    return
+            else:
+                idle_rounds = 0
+                await asyncio.sleep(0.2)
+
+    async def run_batch(self, batch: int | None = None, meta_budget: int | None = None) -> dict[str, Any]:
+        """Process one bounded batch of queued tasks."""
+        batch = batch or max(4, self.settings.cache_concurrency * 2)
+        meta_budget = meta_budget if meta_budget is not None else self.settings.cache_meta_budget
+        rows = self._rows(
+            "SELECT * FROM cache_tasks WHERE status IN ('pending', 'running') ORDER BY "
+            "CASE kind WHEN 'catalog' THEN 0 ELSE 1 END, created_at LIMIT ?",
+            (int(batch),),
+        )
+        if not rows:
+            return {"processed": 0, "ok": 0, "failed": 0, "works_added": 0, "episodes_added": 0}
+
+        semaphore = asyncio.Semaphore(max(1, self.settings.cache_concurrency))
+        works_before = self._scalar("SELECT COUNT(*) FROM works") or 0
+        episodes_before = self._scalar("SELECT COUNT(*) FROM episodes") or 0
+        results: list[dict[str, Any]] = []
+
+        async def _one(task: dict[str, Any]) -> dict[str, Any]:
+            async with semaphore:
+                return await self._run_task(task, meta_budget)
+
+        for task in rows:
+            self._write(
+                "UPDATE cache_tasks SET status = 'running', updated_at = ? WHERE id = ?",
+                (now_iso(), task["id"]),
+            )
+        self._commit()
+        outcomes = await asyncio.gather(*(_one(task) for task in rows), return_exceptions=True)
+        for task, outcome in zip(rows, outcomes):
+            if isinstance(outcome, Exception):
+                outcome = {"ok": False, "error": f"{type(outcome).__name__}: {outcome}", "items": 0}
+            results.append(outcome)
+            attempts = int(task.get("attempts") or 0) + 1
+            status = "done" if outcome.get("ok") else ("failed" if attempts >= self.settings.cache_max_attempts else "pending")
+            self._write(
+                "UPDATE cache_tasks SET status = ?, attempts = ?, items_seen = ?, error = ?, updated_at = ? WHERE id = ?",
+                (status, attempts, int(outcome.get("items") or 0), (outcome.get("error") or None), now_iso(), task["id"]),
+            )
+        self._commit()
+        works_after = self._scalar("SELECT COUNT(*) FROM works") or 0
+        episodes_after = self._scalar("SELECT COUNT(*) FROM episodes") or 0
+        return {
+            "processed": len(rows),
+            "ok": sum(1 for r in results if r.get("ok")),
+            "failed": sum(1 for r in results if not r.get("ok")),
+            "works_added": works_after - works_before,
+            "episodes_added": episodes_after - episodes_before,
+        }
+
+    async def _run_task(self, task: dict[str, Any], meta_budget: int) -> dict[str, Any]:
+        try:
+            fetched = await asyncio.wait_for(
+                self.fetcher.fetch(task["url"]), timeout=self.settings.cache_task_timeout
+            )
+        except asyncio.TimeoutError:
+            return {"ok": False, "error": "timeout", "items": 0}
+        if not fetched.ok or fetched.status_code != 200:
+            return {"ok": False, "error": fetched.error or f"http {fetched.status_code}", "items": 0}
+        try:
+            payload = json.loads(fetched.text)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "invalid json", "items": 0}
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "unexpected payload", "items": 0}
+
+        if task["kind"] == "catalog":
+            metas = payload.get("metas") or []
+            if not isinstance(metas, list):
+                metas = []
+            queued_meta = 0
+            for meta in metas:
+                if not isinstance(meta, dict):
+                    continue
+                self._upsert_work(meta, task)
+                if queued_meta < meta_budget and str(meta.get("type") or "") in ("series", "anime", "tv"):
+                    queued_meta += self._queue_meta(meta, task)
+            self._commit()
+            return {"ok": True, "error": None, "items": len(metas)}
+        # kind == 'meta'
+        meta = payload.get("meta") or {}
+        if not isinstance(meta, dict):
+            return {"ok": False, "error": "no meta", "items": 0}
+        added = self._upsert_work(meta, task, keep_task_source=True)
+        episodes = self._store_episodes(meta, task)
+        self._commit()
+        return {"ok": True, "error": None, "items": len(episodes), "work": added}
+
+    # ------------------------------------------------------------ row writers
+    def _queue_meta(self, meta: dict[str, Any], task: dict[str, Any]) -> int:
+        base = manifest_base(task["url"].split("/catalog/")[0]) if "/catalog/" in task["url"] else ""
+        if not base.startswith("http"):
+            return 0
+        media_type = str(meta.get("type") or "")
+        meta_id = str(meta.get("id") or "")
+        if not media_type or not meta_id:
+            return 0
+        url = meta_url(base, media_type, meta_id)
+        task_id = "met_" + _digest(url)[:20]
+        exists = self._scalar("SELECT 1 FROM cache_tasks WHERE id = ?", (task_id,))
+        if exists:
+            return 0
+        now = now_iso()
+        self._write(
+            "INSERT OR IGNORE INTO cache_tasks (id, kind, url, source_name, addon_id, media_type, meta_id, created_at, updated_at) "
+            "VALUES (?, 'meta', ?, ?, ?, ?, ?, ?, ?)",
+            (task_id, url, task.get("source_name") or "", task.get("addon_id") or "", media_type, meta_id, now, now),
+        )
+        return 1
+
+    def _upsert_work(self, meta: dict[str, Any], task: dict[str, Any], keep_task_source: bool = False) -> str:
+        title = str(meta.get("name") or meta.get("title") or "").strip()
+        media_type = str(meta.get("type") or task.get("media_type") or "").strip().lower()
+        meta_id = str(meta.get("id") or task.get("meta_id") or "").strip()
+        if not title:
+            return ""
+        year = parse_year(meta.get("releaseInfo"), meta.get("year"))
+        key = dedupe_key(title, year, media_type)
+        work_id = work_id_for(key)
+        poster = str(meta.get("poster") or meta.get("background") or "").strip()
+        description = str(meta.get("description") or "").strip()[:2000]
+        genres = meta.get("genres") or meta.get("genre") or []
+        genres = [str(g) for g in genres] if isinstance(genres, list) else []
+        rating = meta.get("imdbRating")
+        try:
+            rating = float(rating) if rating not in (None, "") else None
+        except (TypeError, ValueError):
+            rating = None
+        imdb_id = str(meta.get("imdb_id") or "").strip()
+        tmdb_id = str(meta.get("tmdb_id") or "").strip()
+        anilist_id = str(meta.get("anilist_id") or "").strip()
+        now = now_iso()
+        self._write(
+            "INSERT INTO works (work_id, dedupe_key, title, year, media_type, poster, description, genres, rating, imdb_id, tmdb_id, anilist_id, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(work_id) DO UPDATE SET "
+            "year = COALESCE(works.year, excluded.year), "
+            "poster = CASE WHEN works.poster = '' THEN excluded.poster ELSE works.poster END, "
+            "description = CASE WHEN works.description = '' THEN excluded.description ELSE works.description END, "
+            "genres = CASE WHEN works.genres IN ('', '[]') THEN excluded.genres ELSE works.genres END, "
+            "rating = COALESCE(works.rating, excluded.rating), "
+            "imdb_id = CASE WHEN works.imdb_id = '' THEN excluded.imdb_id ELSE works.imdb_id END, "
+            "tmdb_id = CASE WHEN works.tmdb_id = '' THEN excluded.tmdb_id ELSE works.tmdb_id END, "
+            "anilist_id = CASE WHEN works.anilist_id = '' THEN excluded.anilist_id ELSE works.anilist_id END, "
+            "updated_at = excluded.updated_at",
+            (work_id, key, title, year, media_type, poster, description, json.dumps(genres), rating, imdb_id, tmdb_id, anilist_id, now),
+        )
+        if meta_id:
+            source_url = ""
+            base = manifest_base(task["url"].split("/catalog/")[0]) if "/catalog/" in task["url"] else ""
+            if base.startswith("http"):
+                source_url = f"{base}/meta/{media_type}/{meta_id}.json"
+            self._write(
+                "INSERT INTO work_sources (work_id, addon_id, source_name, meta_id, meta_type, url, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(work_id, addon_id, meta_id) DO UPDATE SET updated_at = excluded.updated_at",
+                (
+                    work_id,
+                    task.get("addon_id") or task.get("source_name") or "",
+                    task.get("source_name") or "",
+                    meta_id,
+                    media_type,
+                    source_url,
+                    now,
+                ),
+            )
+        self._refresh_counts(work_id)
+        return work_id
+
+    def _refresh_counts(self, work_id: str) -> None:
+        sources = self._scalar("SELECT COUNT(*) FROM work_sources WHERE work_id = ?", (work_id,)) or 0
+        episodes = self._scalar("SELECT COUNT(*) FROM episodes WHERE work_id = ?", (work_id,)) or 0
+        self._write(
+            "UPDATE works SET sources_count = ?, episode_count = ? WHERE work_id = ?",
+            (sources, episodes, work_id),
+        )
+
+    def _store_episodes(self, meta: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]]:
+        title = str(meta.get("name") or meta.get("title") or "").strip()
+        media_type = str(meta.get("type") or "").strip().lower()
+        key = dedupe_key(title, parse_year(meta.get("releaseInfo"), meta.get("year")), media_type)
+        work_id = work_id_for(key)
+        if not self._scalar("SELECT 1 FROM works WHERE work_id = ?", (work_id,)):
+            return []
+        videos = meta.get("videos") or []
+        if not isinstance(videos, list):
+            return []
+        now = now_iso()
+        stored: list[dict[str, Any]] = []
+        for video in videos:
+            if not isinstance(video, dict):
+                continue
+            season = video.get("season")
+            episode = video.get("episode") or video.get("number")
+            try:
+                season_i = int(season if season is not None else 0)
+            except (TypeError, ValueError):
+                season_i = 0
+            try:
+                episode_f = float(episode if episode is not None else 0)
+            except (TypeError, ValueError):
+                continue
+            if episode_f <= 0:
+                continue
+            label = str(video.get("name") or video.get("title") or f"{season_i}x{episode_f:g}")[:300]
+            released = str(video.get("released") or video.get("firstAired") or "")[:40]
+            source = task.get("addon_id") or task.get("source_name") or ""
+            self._write(
+                "INSERT INTO episodes (work_id, season, episode, title, released, source, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(work_id, season, episode, source) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at",
+                (work_id, season_i, episode_f, label, released, source, now),
+            )
+            stored.append({"season": season_i, "episode": episode_f})
+        self._refresh_counts(work_id)
+        return stored
+
+    # ------------------------------------------------------------------ stop
+    async def stop(self) -> None:
+        self._stop = True
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except (asyncio.CancelledError, Exception):
+                pass

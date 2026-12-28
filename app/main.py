@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .assistant import AssistantService, ServiceDisabled
+from .catalog import UnifiedCatalog
 from .config import Settings
 from .db import Database, now_iso
 from .fetch import Fetcher
@@ -57,6 +58,7 @@ def create_app(
     schedule_service: ScheduleService | None = None,
     resolver: Resolver | None = None,
     turso: TursoMirror | None = None,
+    catalog: UnifiedCatalog | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     db = Database(settings.db_path)
@@ -77,6 +79,7 @@ def create_app(
     assistant = assistant or AssistantService(settings, db=db, providers=providers, metadata=metadata)
     schedule_service = schedule_service or ScheduleService(settings, providers=providers)
     jobs = JobManager(db, scanner, settings, providers=providers, turso=turso)
+    catalog = catalog or UnifiedCatalog(db, fetcher, settings)
 
     async def _periodic_scan() -> None:
         # Disabled by default: scheduling runs in GitHub Actions.
@@ -97,6 +100,7 @@ def create_app(
         app.state.resolver = resolver
         app.state.jobs = jobs
         app.state.metadata = metadata
+        app.state.catalog = catalog
 
         latest = db.get_latest_scan()
         if latest and latest.get("status") == "running":
@@ -116,6 +120,12 @@ def create_app(
         app.state.startup = startup
 
         scanner.sync_seed_repos()
+        try:
+            startup["catalog_seed"] = catalog.seed_tasks()
+        except Exception as exc:  # pragma: no cover - defensive
+            startup["catalog_seed"] = {"error": f"{type(exc).__name__}: {exc}"}
+        if settings.cache_worker_enabled:
+            catalog.kick()
         tasks: list[asyncio.Task[Any]] = []
         if settings.background_scan:
             tasks.append(asyncio.create_task(_periodic_scan()))
@@ -131,6 +141,7 @@ def create_app(
                     await task
                 except (asyncio.CancelledError, Exception):
                     pass
+            await catalog.stop()
             if scanner._task and not scanner._task.done():
                 scanner._task.cancel()
                 try:
@@ -220,6 +231,70 @@ def create_app(
 
     # -------------------------------------------------------------- registry
 
+    # ------------------------------------------------------ unified catalog
+
+    def _wake_catalog() -> None:
+        if settings.cache_worker_enabled:
+            catalog.kick()
+
+    @app.get("/bootstrap")
+    def bootstrap(
+        limit: int = Query(default=20, ge=1, le=50),
+        q: str | None = Query(default=None, max_length=200),
+    ) -> dict[str, Any]:
+        """Fast answer from the cache while the queue keeps filling in the background."""
+        _wake_catalog()
+        status = catalog.status()
+        result: dict[str, Any] = {
+            "sections": catalog.bootstrap_sections(limit=limit),
+            "cache": status,
+            "warming": status["works_total"] == 0,
+            "generated_at": now_iso(),
+        }
+        if q:
+            result["search"] = catalog.list_works(q=q, limit=limit)
+        return result
+
+    @app.get("/cache/status")
+    def cache_status() -> dict[str, Any]:
+        _wake_catalog()
+        return catalog.status()
+
+    @app.get("/works")
+    def works(
+        q: str | None = Query(default=None, max_length=200),
+        media_type: str | None = Query(default=None, max_length=20),
+        limit: int = Query(default=20, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        _wake_catalog()
+        return catalog.list_works(q=q, media_type=media_type, limit=limit, offset=offset)
+
+    @app.get("/works/{work_id}/episodes")
+    def work_episodes(
+        work_id: str,
+        limit: int = Query(default=500, ge=1, le=2000),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        return {
+            "work_id": work_id,
+            "episodes": catalog.episodes_for(work_id, limit=limit, offset=offset),
+            "count": catalog._scalar(  # noqa: SLF001 - simple counter
+                "SELECT COUNT(*) FROM episodes WHERE work_id = ?", (work_id,)
+            )
+            or 0,
+        }
+
+    @app.post("/admin/jobs/cache", dependencies=[Depends(require_admin)])
+    async def cache_job(
+        seed: bool = Query(default=True),
+        batch: int = Query(default=64, ge=1, le=500),
+    ) -> dict[str, Any]:
+        seeded = catalog.seed_tasks(force=False) if seed else None
+        _wake_catalog()
+        ran = await catalog.run_batch(batch=batch)
+        return {"seeded": seeded, "batch": ran, "status": catalog.status()}
+
     @app.get("/addons", response_model=AddonsResponse)
     def addons(
         kind: str | None = Query(default=None, description="stremio | js_scraper | aniyomi | extractor"),
@@ -259,6 +334,7 @@ def create_app(
         provider_list: str | None = Query(default=None, alias="providers", description="Comma-separated provider keys"),
         limit: int = Query(default=12, ge=1, le=50),
     ) -> dict[str, Any]:
+        _wake_catalog()
         requested = [p.strip().lower() for p in provider_list.split(",")] if provider_list else list(providers_order(provider_list))
         selected = [name for name in requested if name in providers]
         statuses: dict[str, dict[str, Any]] = {}
@@ -390,6 +466,7 @@ def create_app(
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
+        _wake_catalog()
         selected = providers_order(providers_filter)
         statuses: dict[str, dict[str, Any]] = {}
         results: list[dict[str, Any]] = []

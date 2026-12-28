@@ -97,6 +97,14 @@ class Settings:
     )
     image_url_ttl: int = field(default_factory=lambda: _int("IMAGE_URL_TTL_SECONDS", 6 * 3600))
 
+    # Unified catalog cache (every indexed addon contributes real works/episodes)
+    cache_worker_enabled: bool = field(default_factory=lambda: _bool("CACHE_WORKER_ENABLED", True))
+    cache_keep_warm: bool = field(default_factory=lambda: _bool("CACHE_KEEP_WARM", True))
+    cache_concurrency: int = field(default_factory=lambda: max(1, min(64, _int("CACHE_CONCURRENCY", 16))))
+    cache_task_timeout: float = field(default_factory=lambda: _float("CACHE_TASK_TIMEOUT_SECONDS", 12.0))
+    cache_max_attempts: int = field(default_factory=lambda: max(1, _int("CACHE_MAX_ATTEMPTS", 3)))
+    cache_meta_budget: int = field(default_factory=lambda: max(0, _int("CACHE_META_BUDGET", 300)))
+
     # Production sources & resolver
     providers_enabled: bool = field(default_factory=lambda: _bool("PROVIDERS_ENABLED", True))
     provider_timeout: float = field(default_factory=lambda: _float("PROVIDER_TIMEOUT_SECONDS", 15.0))
