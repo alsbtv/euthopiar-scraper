@@ -23,5 +23,5 @@ def build_providers(http_factory: Any | None = None) -> dict[str, BaseProvider]:
     for name in PROVIDER_NAMES:
         cls = PROVIDER_CLASSES[name]
         http = http_factory(name) if http_factory else None
-        providers[name] = cls(http=http)
+        providers[name] = cls(http=http, timeout=30.0)
     return providers
