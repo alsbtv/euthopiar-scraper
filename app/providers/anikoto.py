@@ -243,7 +243,7 @@ class AnikotoProvider(BaseProvider):
                     response = _requests.post(
                         "https://enc-dec.app/api/dec-megaplay",
                         json={"text": enc},
-                        timeout=30,
+                        timeout=5,
                         impersonate="chrome",
                     )
                     return response.json()
@@ -335,7 +335,11 @@ class AnikotoProvider(BaseProvider):
                     results.append(self.link(embed_url, quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="hls"))
                     continue
                 if "megaplay" in embed_url.lower():
-                    resolved = await self._resolve_megaplay(embed_url)
+                    # Do not let one slow megaplay lookup stall the whole resolve.
+                    try:
+                        resolved = await asyncio.wait_for(self._resolve_megaplay(embed_url), timeout=4.0)
+                    except asyncio.TimeoutError:
+                        resolved = []
                     for item in resolved:
                         item["quality"] = quality
                         item["server"] = server_name
