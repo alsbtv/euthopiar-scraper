@@ -571,6 +571,15 @@ class Database:
             self._conn.commit()
         return cur.rowcount
 
+    def purge_embed_resolver_cache(self) -> int:
+        """Remove stale cache entries whose final type was only an embed page."""
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM resolver_cache WHERE payload LIKE ?", ('%"type": "embed"%',)
+            )
+            self._conn.commit()
+        return cur.rowcount
+
     def add_resolve_log(
         self,
         input_data: dict[str, Any],

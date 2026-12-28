@@ -243,7 +243,7 @@ class AnikotoProvider(BaseProvider):
                     response = _requests.post(
                         "https://enc-dec.app/api/dec-megaplay",
                         json={"text": enc},
-                        timeout=5,
+                        timeout=10,
                         impersonate="chrome",
                     )
                     return response.json()
@@ -309,6 +309,7 @@ class AnikotoProvider(BaseProvider):
         server_tree = LexborHTMLParser((servers_payload or {}).get("result") or "")
         results: list[dict[str, Any]] = []
         seen: set[str] = set()
+        pending_megaplay: list[tuple[str, str, str]] = []
         for type_node in server_tree.css("div.servers > div.type")[:2]:
             type_label = (type_node.attributes.get("data-type") or "sub").upper()
             for li in type_node.css("li")[:3]:
@@ -335,17 +336,8 @@ class AnikotoProvider(BaseProvider):
                     results.append(self.link(embed_url, quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="hls"))
                     continue
                 if "megaplay" in embed_url.lower():
-                    # Do not let one slow megaplay lookup stall the whole resolve.
-                    try:
-                        resolved = await asyncio.wait_for(self._resolve_megaplay(embed_url), timeout=4.0)
-                    except asyncio.TimeoutError:
-                        resolved = []
-                    for item in resolved:
-                        item["quality"] = quality
-                        item["server"] = server_name
-                        results.append(item)
-                    if not resolved:
-                        results.append(self.link(embed_url, quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="embed"))
+                    # Resolve all megaplay embeds in parallel in the background; no 10s cap.
+                    pending_megaplay.append((embed_url, quality, server_name))
                     continue
                 try:
                     embed_text, _ = await self._get(embed_url, headers={"Referer": self.base_url + "/"})
@@ -356,6 +348,23 @@ class AnikotoProvider(BaseProvider):
                     results.append(self.link(found[0], quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="hls"))
                 else:
                     results.append(self.link(embed_url, quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="embed"))
+
+        if pending_megaplay:
+            groups = await asyncio.gather(
+                *(self._resolve_megaplay(url) for url, _, _ in pending_megaplay),
+                return_exceptions=True,
+            )
+            for (url, quality, server_name), group in zip(pending_megaplay, groups):
+                resolved_items = [] if isinstance(group, Exception) else (group or [])
+                found_direct = False
+                for item in resolved_items:
+                    item["quality"] = quality
+                    item["server"] = server_name
+                    results.append(item)
+                    found_direct = True
+                if not found_direct:
+                    results.append(self.link(url, quality=quality, server=server_name, headers={"Referer": self.base_url + "/"}, link_type="embed"))
+
         if not results:
             raise ProviderError("anikoto: no playable servers found for this episode")
         return results

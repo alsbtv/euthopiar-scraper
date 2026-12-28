@@ -127,6 +127,10 @@ def create_app(
 
         scanner.sync_seed_repos()
         try:
+            db.purge_embed_resolver_cache()
+        except Exception:
+            pass
+        try:
             startup["cache_snapshot"] = load_cache(catalog, settings.cache_snapshot_path)
         except Exception as exc:  # pragma: no cover - defensive
             startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}

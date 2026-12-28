@@ -235,7 +235,7 @@ def build_cache_key(request: dict[str, Any]) -> str:
         "year": request.get("year"),
     }
     raw = json.dumps(normalized, sort_keys=True, ensure_ascii=False)
-    return "res:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    return "res:v2:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 Validator = Callable[[LinkCandidate], Awaitable[tuple[bool, str]]]
@@ -398,21 +398,37 @@ class Resolver:
 
         primary = (request.get("source") or "").strip().lower() or (provider_order[0] if provider_order else None)
 
-        async def _collect_one(name: str):
-            # Providers are slow; let them finish, but keep them parallel.
-            timeout = 30.0
+        def _provider_timeout(name: str) -> float:
+            if name == "animegg":
+                return 15.0
+            return 30.0
+
+        async def _collect_one(name: str, timeout: float | None = None):
+            timeout = _provider_timeout(name) if timeout is None else timeout
             try:
                 return await asyncio.wait_for(self._collect(name, request), timeout=timeout)
             except asyncio.TimeoutError:
                 return [], {"stage": "provider", "provider": name, "ok": False, "error": f"provider timed out after {int(timeout)}s"}
 
         collected_results = await asyncio.gather(*(_collect_one(name) for name in provider_order))
+        animegg_timed_out = False
         for name, (candidates, failure) in zip(provider_order, collected_results):
             if failure:
                 attempts.append(failure)
+                if name == "animegg" and "timed out" in str((failure or {}).get("error") or ""):
+                    animegg_timed_out = True
                 continue
             collected.append((name, candidates))
             gathered.extend(candidates)
+
+        # Retry animegg once in the background with a longer timeout.
+        if animegg_timed_out and "animegg" in self.providers:
+            retry_candidates, retry_failure = await _collect_one("animegg", 30.0)
+            if retry_failure:
+                attempts.append(retry_failure)
+            else:
+                collected.append(("animegg", retry_candidates))
+                gathered.extend(retry_candidates)
 
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
@@ -487,10 +503,14 @@ class Resolver:
 
         playable.sort(key=_playable_key)
 
-        if playable:
-            chosen, chosen_ct, chosen_bps = playable[0]
-        else:
-            chosen, chosen_ct, chosen_bps = ordered[0]
+        if not playable:
+            error = "no playable sources yet"
+            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": 3, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
+            if self.db is not None:
+                self.db.add_resolve_log(request, attempts, False, error=error)
+            return result
+
+        chosen, chosen_ct, chosen_bps = playable[0]
 
         sources = []
         for candidate, _ct, bps in playable[:5]:
