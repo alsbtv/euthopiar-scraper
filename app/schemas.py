@@ -214,6 +214,7 @@ class ResolveResponse(BaseModel):
     expires_in: int | None = None
     cached: bool = False
     elapsed_ms: int | None = None
+    retry_after: int | None = None
     error: str | None = None
 
 

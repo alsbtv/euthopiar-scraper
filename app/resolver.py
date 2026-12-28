@@ -113,16 +113,18 @@ def _probe_source(url: str, headers: dict[str, Any] | None) -> tuple[str, float,
     except Exception:
         return "", 0.0, False
     h = dict(headers or {})
-    h.setdefault("Range", "bytes=0-131071")
+    h.setdefault("Range", "bytes=0-1023")
     start = time.monotonic()
     size = 0
     content_type = ""
+    status = 0
     try:
         response = _requests.get(url, headers=h, timeout=5, stream=True, impersonate="chrome")
+        status = int(response.status_code or 0)
         content_type = str(response.headers.get("Content-Type") or "")
-        for chunk in response.iter_content(chunk_size=8192):
+        for chunk in response.iter_content(chunk_size=4096):
             size += len(chunk)
-            if size >= 131072:
+            if size >= 1024:
                 break
         response.close()
     except Exception:
@@ -130,18 +132,14 @@ def _probe_source(url: str, headers: dict[str, Any] | None) -> tuple[str, float,
     elapsed = time.monotonic() - start
     bps = (size / elapsed) if (elapsed > 0 and size > 0) else 0.0
     lower = content_type.lower()
-    if "text/html" in lower:
-        is_video = False
-    elif not lower:
+    # Accept real media bytes, including unknown content types. Reject only HTML
+    # pages and obvious HTTP error responses. When no bytes can be read (for example
+    # in unit tests or a blocked probe), fall back to the URL extension.
+    if size == 0:
         low_url = str(url).lower()
         is_video = any(ext in low_url for ext in (".m3u8", ".mp4", ".ts", ".webm", ".mpd"))
     else:
-        is_video = (
-            lower.startswith("video/")
-            or lower.startswith("audio/")
-            or "mpegurl" in lower
-            or "octet-stream" in lower
-        )
+        is_video = status < 400 and "text/html" not in lower
     return content_type, float(bps), bool(is_video)
 
 
@@ -257,6 +255,7 @@ class Resolver:
         self.ttl = ttl
         self.validator = validator
         self.clock = clock or time.time
+        self._background_tasks: dict[str, asyncio.Task[Any]] = {}
 
     def _provider_order(self, request: dict[str, Any]) -> list[str]:
         requested = (request.get("source") or "").strip().lower()
@@ -328,19 +327,6 @@ class Resolver:
 
     async def resolve(self, request: dict[str, Any]) -> dict[str, Any]:
         started_at = time.monotonic()
-        try:
-            return await asyncio.wait_for(self._resolve(request, started_at), timeout=15.0)
-        except asyncio.TimeoutError:
-            return {
-                "ok": False,
-                "error": "resolve timed out after 15s",
-                "attempts": [],
-                "sources": [],
-                "cached": False,
-                "elapsed_ms": int((time.monotonic() - started_at) * 1000),
-            }
-
-    async def _resolve(self, request: dict[str, Any], started_at: float) -> dict[str, Any]:
         now = self.clock()
         cache_key = build_cache_key(request)
         if self.db is not None:
@@ -359,6 +345,45 @@ class Resolver:
                 cached["elapsed_ms"] = int((time.monotonic() - started_at) * 1000)
                 return cached
 
+        task = self._background_tasks.get(cache_key)
+        if task is None or task.done():
+            task = asyncio.create_task(self._resolve_in_background(request, cache_key, started_at))
+            self._background_tasks[cache_key] = task
+            task.add_done_callback(lambda _t, key=cache_key: self._background_tasks.pop(key, None))
+
+        # Return immediately when a cached/finished result is available; otherwise
+        # wait briefly for the background task and ask the caller to retry.
+        try:
+            result = await asyncio.wait_for(asyncio.shield(task), timeout=12.0)
+        except asyncio.TimeoutError:
+            result = {
+                "ok": False,
+                "error": "resolve in progress",
+                "retry_after": 3,
+                "attempts": [],
+                "sources": [],
+                "cached": False,
+                "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+            }
+        if isinstance(result, dict):
+            result.setdefault("elapsed_ms", int((time.monotonic() - started_at) * 1000))
+        return result
+
+    async def _resolve_in_background(self, request: dict[str, Any], cache_key: str, started_at: float) -> dict[str, Any]:
+        try:
+            return await self._resolve_full(request, cache_key, started_at)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                "attempts": [],
+                "sources": [],
+                "cached": False,
+                "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+            }
+
+    async def _resolve_full(self, request: dict[str, Any], cache_key: str, started_at: float) -> dict[str, Any]:
+        now = self.clock()
         attempts: list[dict[str, Any]] = []
         provider_order = self._provider_order(request)
         gathered: list[LinkCandidate] = []
@@ -366,7 +391,7 @@ class Resolver:
 
         if not (request.get("url") or request.get("title")):
             error = "either 'url' or 'title' is required"
-            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
+            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:
                 self.db.add_resolve_log(request, attempts, False, error=error)
             return result
@@ -374,10 +399,8 @@ class Resolver:
         primary = (request.get("source") or "").strip().lower() or (provider_order[0] if provider_order else None)
 
         async def _collect_one(name: str):
-            remaining = 15.0 - (time.monotonic() - started_at)
-            if remaining <= 0.1:
-                return [], {"stage": "provider", "provider": name, "ok": False, "error": "resolve timed out after 15s"}
-            timeout = min(10.0, remaining)
+            # Providers are slow; let them finish, but keep them parallel.
+            timeout = 30.0
             try:
                 return await asyncio.wait_for(self._collect(name, request), timeout=timeout)
             except asyncio.TimeoutError:
@@ -393,26 +416,21 @@ class Resolver:
 
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
-        # Probe every candidate: reject HTML pages and measure speed.
         async def _probe_one(candidate: LinkCandidate):
-            remaining = 15.0 - (time.monotonic() - started_at)
-            if remaining <= 0.1:
-                attempt = {"stage": "link", "provider": candidate.source, "quality": candidate.quality or None, "type": candidate.type, "server": candidate.server or None, "ok": False, "error": "resolve timed out after 15s"}
-                return candidate, "", 0.0, False, attempt
             if candidate.type in WEBVIEW_TYPES:
                 content_type, bps, is_video = "text/html", 0.0, True
             else:
                 try:
                     content_type, bps, is_video = await asyncio.wait_for(
                         asyncio.to_thread(_probe_source, candidate.url, candidate.headers),
-                        timeout=min(4.0, remaining),
+                        timeout=8.0,
                     )
                 except asyncio.TimeoutError:
                     content_type, bps, is_video = "", 0.0, False
             failure_reason = None
             if is_video and self.validator is not None:
                 try:
-                    ok, reason = await asyncio.wait_for(self.validator(candidate), timeout=min(2.0, remaining))
+                    ok, reason = await asyncio.wait_for(self.validator(candidate), timeout=3.0)
                 except asyncio.TimeoutError:
                     ok, reason = False, "validator timed out"
                 if not ok:
@@ -439,7 +457,7 @@ class Resolver:
 
         if not probed:
             error = "all sources were web pages or unreachable"
-            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
+            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": 3, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:
                 self.db.add_resolve_log(request, attempts, False, error=error)
             return result
@@ -461,7 +479,13 @@ class Resolver:
         ordered = sorted(probed, key=_quality_key)
         playable_types = {"hls", "mp4", "dash", "webm"}
         playable = [item for item in ordered if item[0].type in playable_types]
-        playable.sort(key=lambda item: (1 if item[2] < 100000 else 0, -item[2]))
+
+        def _playable_key(item):
+            cand, _ct, bps = item
+            preferred_match = 0 if (preferred and cand.quality_rank == preferred) else 1
+            return (1 if bps < 100000 else 0, preferred_match, -cand.quality_rank, -bps)
+
+        playable.sort(key=_playable_key)
 
         if playable:
             chosen, chosen_ct, chosen_bps = playable[0]
