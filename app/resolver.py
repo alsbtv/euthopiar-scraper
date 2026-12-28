@@ -214,14 +214,27 @@ def order_candidates(candidates: list[LinkCandidate], primary: str | None, prefe
 
 
 def build_cache_key(request: dict[str, Any]) -> str:
+    url = (request.get("url") or "").strip()
+    owner = None
+    if url and ":" in url and not url.startswith(("http://", "https://")):
+        owner = url.split(":", 1)[0].strip().lower()
+    # Foreign episode references (e.g. tmdb:...) are resolved by title, so they
+    # must not create a separate cache entry from the same title + season + episode.
+    if owner is not None and owner not in ("anikoto", "animegg", "akwam"):
+        url = ""
+    title = (request.get("title") or "").strip()
+    if not title and url:
+        title = url
     normalized = {
-        "url": (request.get("url") or "").strip(),
-        "title": normalize_title(request.get("title") or ""),
+        "url": url,
+        "title": normalize_title(title),
         "season": season_key(request.get("season")),
         "episode": float(request["episode"]) if request.get("episode") is not None else None,
         "source": (request.get("source") or "").strip().lower(),
         "providers": sorted(p.lower() for p in (request.get("providers") or [])),
         "preferred_quality": str(request.get("preferred_quality") or ""),
+        "type": str(request.get("type") or request.get("media_type") or "").strip().lower(),
+        "year": request.get("year"),
     }
     raw = json.dumps(normalized, sort_keys=True, ensure_ascii=False)
     return "res:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
@@ -267,6 +280,11 @@ class Resolver:
         owner = None
         if url and ":" in url and not url.startswith(("http://", "https://")):
             owner = url.split(":", 1)[0].strip().lower()
+        # A reference whose prefix is not one of our providers (e.g. tmdb:...) is
+        # not an episode reference we can use. Ignore it and resolve by title.
+        if owner is not None and owner not in self.providers:
+            url = ""
+            owner = None
         target = {
             "url": url,
             "title": request.get("title"),
@@ -274,6 +292,7 @@ class Resolver:
             "episode": request.get("episode"),
             "type": request.get("type") or request.get("media_type"),
             "media_type": request.get("media_type") or request.get("type"),
+            "year": request.get("year"),
         }
         if owner and owner != provider_name:
             # The episode reference belongs to another source. Without a title we cannot
@@ -308,6 +327,20 @@ class Resolver:
         return candidates, None
 
     async def resolve(self, request: dict[str, Any]) -> dict[str, Any]:
+        started_at = time.monotonic()
+        try:
+            return await asyncio.wait_for(self._resolve(request, started_at), timeout=15.0)
+        except asyncio.TimeoutError:
+            return {
+                "ok": False,
+                "error": "resolve timed out after 15s",
+                "attempts": [],
+                "sources": [],
+                "cached": False,
+                "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+            }
+
+    async def _resolve(self, request: dict[str, Any], started_at: float) -> dict[str, Any]:
         now = self.clock()
         cache_key = build_cache_key(request)
         if self.db is not None:
@@ -321,7 +354,9 @@ class Resolver:
                 for src in cached_sources:
                     if isinstance(src, dict):
                         src["headers"] = sanitize_headers(src.get("headers") or {})
+                        src.setdefault("playable", str(src.get("type") or "").lower() in {"hls", "mp4", "dash", "webm"})
                 cached["sources"] = cached_sources
+                cached["elapsed_ms"] = int((time.monotonic() - started_at) * 1000)
                 return cached
 
         attempts: list[dict[str, Any]] = []
@@ -331,7 +366,7 @@ class Resolver:
 
         if not (request.get("url") or request.get("title")):
             error = "either 'url' or 'title' is required"
-            result = {"ok": False, "error": error, "attempts": attempts, "cached": False}
+            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:
                 self.db.add_resolve_log(request, attempts, False, error=error)
             return result
@@ -339,7 +374,15 @@ class Resolver:
         primary = (request.get("source") or "").strip().lower() or (provider_order[0] if provider_order else None)
 
         for name in provider_order:
-            candidates, failure = await self._collect(name, request)
+            remaining = 15.0 - (time.monotonic() - started_at)
+            if remaining <= 0.1:
+                attempts.append({"stage": "provider", "provider": name, "ok": False, "error": "resolve timed out after 15s"})
+                continue
+            try:
+                candidates, failure = await asyncio.wait_for(self._collect(name, request), timeout=remaining)
+            except asyncio.TimeoutError:
+                attempts.append({"stage": "provider", "provider": name, "ok": False, "error": "provider timed out after 15s"})
+                continue
             if failure:
                 attempts.append(failure)
                 continue
@@ -351,18 +394,26 @@ class Resolver:
         # Probe every candidate: reject HTML pages and measure speed.
         probed: list[tuple[LinkCandidate, str, float]] = []
         for candidate in chain:
+            remaining = 15.0 - (time.monotonic() - started_at)
+            if remaining <= 0.1:
+                attempts.append({"stage": "link", "provider": candidate.source, "quality": candidate.quality or None, "type": candidate.type, "server": candidate.server or None, "ok": False, "error": "resolve timed out after 15s"})
+                continue
             if candidate.type in WEBVIEW_TYPES:
                 content_type, bps, is_video = "text/html", 0.0, True
             else:
-                content_type, bps, is_video = await asyncio.to_thread(
-                    _probe_source, candidate.url, candidate.headers
-                )
+                try:
+                    content_type, bps, is_video = await asyncio.wait_for(
+                        asyncio.to_thread(_probe_source, candidate.url, candidate.headers),
+                        timeout=min(6.0, remaining),
+                    )
+                except asyncio.TimeoutError:
+                    content_type, bps, is_video = "", 0.0, False
             failure_reason = None
             if is_video and self.validator is not None:
                 try:
-                    ok, reason = await self.validator(candidate)
-                except Exception as exc:
-                    ok, reason = False, f"validator error: {type(exc).__name__}: {str(exc)[:120]}"
+                    ok, reason = await asyncio.wait_for(self.validator(candidate), timeout=min(3.0, remaining))
+                except asyncio.TimeoutError:
+                    ok, reason = False, "validator timed out"
                 if not ok:
                     is_video = False
                     failure_reason = reason or "link failed"
@@ -382,31 +433,37 @@ class Resolver:
 
         if not probed:
             error = "all sources were web pages or unreachable"
-            result = {"ok": False, "error": error, "attempts": attempts, "cached": False}
+            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:
                 self.db.add_resolve_log(request, attempts, False, error=error)
             return result
 
-        # Fast sources first; sources under 100 KB/s go last.
         preferred = parse_quality(request.get("preferred_quality")) if request.get("preferred_quality") else 0
-        fast = [item for item in probed if item[2] >= 100000]
-        slow = [item for item in probed if item[2] < 100000]
+        source_order: list[str] = []
+        for c in chain:
+            if c.source not in source_order:
+                source_order.append(c.source)
 
         def _quality_key(item):
             cand, _ct, bps = item
-            preferred_match = 0 if (preferred and cand.quality_rank == preferred) else 1
-            is_embed = 1 if cand.type in WEBVIEW_TYPES else 0
             slow = 1 if bps < 100000 else 0
-            return (slow, is_embed, preferred_match, -cand.quality_rank, -bps)
+            is_embed = 1 if cand.type in WEBVIEW_TYPES else 0
+            src_rank = source_order.index(cand.source) if cand.source in source_order else 99
+            preferred_match = 0 if (preferred and cand.quality_rank == preferred) else 1
+            return (slow, is_embed, src_rank, preferred_match, -cand.quality_rank, -bps)
 
-        fast.sort(key=_quality_key)
-        slow.sort(key=_quality_key)
-        ordered = fast + slow
+        ordered = sorted(probed, key=_quality_key)
+        playable_types = {"hls", "mp4", "dash", "webm"}
+        playable = [item for item in ordered if item[0].type in playable_types]
+        playable.sort(key=lambda item: (1 if item[2] < 100000 else 0, -item[2]))
 
-        chosen, chosen_ct, chosen_bps = ordered[0]
+        if playable:
+            chosen, chosen_ct, chosen_bps = playable[0]
+        else:
+            chosen, chosen_ct, chosen_bps = ordered[0]
 
         sources = []
-        for candidate, _ct, bps in ordered[:5]:
+        for candidate, _ct, bps in playable[:5]:
             sources.append(
                 {
                     "url": candidate.url,
@@ -415,6 +472,7 @@ class Resolver:
                     "server": candidate.server,
                     "headers": sanitize_headers(candidate.headers),
                     "bytes_per_sec": bps,
+                    "playable": True,
                 }
             )
 
@@ -435,6 +493,7 @@ class Resolver:
             "attempts": attempts,
             "expires_in": int(self.ttl),
             "cached": False,
+            "elapsed_ms": int((time.monotonic() - started_at) * 1000),
         }
         if self.db is not None:
             payload = dict(result)
@@ -446,3 +505,20 @@ class Resolver:
                 source=chosen.source, quality=chosen.quality, link_type=chosen.type,
             )
         return result
+
+    def prewarm(self, requests: list[dict[str, Any]]) -> None:
+        if not requests:
+            return
+        tasks: set[asyncio.Task[Any]] = getattr(self, "_prewarm_tasks", set())
+        self._prewarm_tasks = tasks
+
+        async def _run(req: dict[str, Any]) -> None:
+            try:
+                await asyncio.wait_for(self.resolve(req), timeout=15.0)
+            except Exception:
+                pass
+
+        for req in requests[:8]:
+            task = asyncio.create_task(_run(req))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)

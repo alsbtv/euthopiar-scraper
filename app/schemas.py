@@ -170,6 +170,7 @@ class ResolveSource(BaseModel):
     server: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     bytes_per_sec: float | None = None
+    playable: bool = True
 
 
 class ResolveRequest(BaseModel):
@@ -180,6 +181,7 @@ class ResolveRequest(BaseModel):
     episode: float | None = None
     providers: list[str] | None = Field(default=None, description="Extra sources for the fallback chain")
     preferred_quality: str | None = Field(default=None, examples=["1080p"])
+    year: int | None = Field(default=None, description="Optional release year hint")
     type: str | None = Field(default=None, description="Optional media type hint: movie | series | anime")
     media_type: str | None = Field(default=None, description="Alias for type")
 
@@ -211,6 +213,7 @@ class ResolveResponse(BaseModel):
     attempts: list[ResolveAttempt] = Field(default_factory=list)
     expires_in: int | None = None
     cached: bool = False
+    elapsed_ms: int | None = None
     error: str | None = None
 
 

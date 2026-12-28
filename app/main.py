@@ -314,6 +314,26 @@ def create_app(
             "warming": status["works_total"] == 0,
             "generated_at": now_iso(),
         }
+        # Warm the resolver cache for the works shown on the home screen.
+        warm_requests: list[dict[str, Any]] = []
+        seen_warm: set[tuple[str, str]] = set()
+        for section in sections:
+            for card in (section.get("items") or [])[:2]:
+                title = str(card.get("title") or "").strip()
+                if not title:
+                    continue
+                media_type = str(card.get("type") or "movie").strip().lower()
+                key = (title.lower(), media_type)
+                if key in seen_warm:
+                    continue
+                seen_warm.add(key)
+                req: dict[str, Any] = {"title": title, "type": media_type}
+                if media_type in ("series", "anime", "tv"):
+                    req["season"] = 1
+                    req["episode"] = 1
+                warm_requests.append(req)
+        if warm_requests:
+            resolver.prewarm(warm_requests)
         if q:
             result["search"] = catalog.list_works(q=q, limit=limit)
         return result
