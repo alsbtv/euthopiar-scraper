@@ -131,6 +131,10 @@ def create_app(
         except Exception:
             pass
         try:
+            db.purge_resolver_cache(float("inf"))
+        except Exception:
+            pass
+        try:
             startup["cache_snapshot"] = load_cache(catalog, settings.cache_snapshot_path)
         except Exception as exc:  # pragma: no cover - defensive
             startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}

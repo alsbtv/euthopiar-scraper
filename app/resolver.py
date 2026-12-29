@@ -425,6 +425,8 @@ class Resolver:
         def _provider_timeout(name: str) -> float:
             if name == "animegg":
                 return 10.0
+            if name == "anikoto":
+                return 45.0
             return 20.0
 
         async def _collect_one(name: str, timeout: float | None = None):
