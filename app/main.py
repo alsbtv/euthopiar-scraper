@@ -274,6 +274,10 @@ def create_app(
             ],
         }
 
+    @app.get("/zzztest")
+    def zzztest() -> dict[str, Any]:
+        return {"marker": "ZZZTEST123"}
+
     @app.get("/health", response_model=HealthResponse)
     def health(request: Request) -> dict[str, Any]:
         db_ok = True
