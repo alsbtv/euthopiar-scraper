@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import time
 from typing import Any
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from selectolax.lexbor import LexborHTMLParser
 
+from ..normalize import strict_title_match
 from .base import BaseProvider, extract_subtitle_links
 from .http import ProviderError
 
@@ -51,8 +54,53 @@ class AkwamProvider(BaseProvider):
     # ------------------------------------------------------------- discovery
 
     async def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Search akwam, paging past weak hits until a strong title match appears.
+
+        akwam orders search results by date, so an old show can sit on page 4 or 5.
+        """
+        started = time.monotonic()
+        matched: list[dict[str, Any]] = []
+        rest: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def _take(text: str) -> int:
+            cards = self._parse_cards(LexborHTMLParser(text), 200)
+            fresh = 0
+            for card in cards:
+                url = str(card.get("url") or "")
+                if not url or url in seen:
+                    continue
+                seen.add(url)
+                fresh += 1
+                if strict_title_match(query, str(card.get("title") or "")):
+                    matched.append(card)
+                else:
+                    rest.append(card)
+            return fresh
+
         text, _ = await self._get(f"{self.base_url}/search?q={quote(query)}")
-        return self._parse_cards(LexborHTMLParser(text), limit)
+        _take(text)
+        has_next = "page=2" in text
+        page = 2
+        # akwam orders search results by date, so an old show can sit on page 4 or 5.
+        # Fetch the next pages in parallel to stay inside the provider timeout.
+        while matched == [] and has_next and page <= 8 and time.monotonic() - started < 12.0:
+            batch = list(range(page, min(page + 6, 9)))
+            pages = await asyncio.gather(
+                *[self._get(f"{self.base_url}/search?q={quote(query)}&page={p}") for p in batch],
+                return_exceptions=True,
+            )
+            last_text = ""
+            for p, item in zip(batch, pages):
+                if isinstance(item, BaseException) or not item:
+                    continue
+                page_text = item[0]
+                last_text = page_text
+                _take(page_text)
+            page = batch[-1] + 1
+            has_next = bool(last_text) and f"page={batch[-1] + 1}" in last_text
+        combined = matched + rest
+        return combined[:limit] if limit else combined
 
     async def popular(self, limit: int = 24) -> list[dict[str, Any]]:
         text, _ = await self._get(f"{self.base_url}/movies")

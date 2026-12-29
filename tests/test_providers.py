@@ -262,6 +262,30 @@ def test_akwam_full_flow_and_arabic_seasons():
     assert len(movie_episodes) == 1 and movie_episodes[0]["title"] == "فيلم"
 
 
+AKWAM_CARD_TEMPLATE = """
+<div class="col-lg-auto col-md-4 col-6 mb-12"><div class="entry-box">
+  <div class="entry-image"><a href="https://akwam.ss/series/3911/the-last-of-us">
+  <img data-src="https://img.test/lo.jpg"></a></div>
+  <h3 class="entry-title"><a href="https://akwam.ss/series/3911/the-last-of-us">The Last of Us الموسم الاول</a></h3>
+</div></div>
+"""
+
+
+def test_akwam_search_pages_until_title_match():
+    """Old shows sit on later search pages; matched results come first."""
+    http = FakeHttp(
+        {
+            "page=2": (200, AKWAM_CARD_TEMPLATE),
+            "page=3": (200, AKWAM_CARDS),
+            "search?q=": (200, AKWAM_CARDS + '<a href="https://akwam.ss/search?q=x&page=2">' + "</a>"),
+        }
+    )
+    provider = AkwamProvider(http=http)
+    found = asyncio.run(provider.search("The Last of Us", limit=5))
+    assert found[0]["title"] == "The Last of Us الموسم الاول"
+    assert any("page=2" in url for url, _ in http.calls)
+
+
 # ------------------------------------------------------------------ registry
 
 def test_registry_has_only_three_production_sources():
