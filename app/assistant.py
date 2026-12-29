@@ -117,7 +117,21 @@ class AssistantService:
         return await asyncio.wait_for(asyncio.to_thread(_send), timeout=self.timeout + 1)
 
     async def _deepseek(self, messages: list[dict[str, str]]) -> dict[str, Any]:
-        api_key = self.settings.deepseek_api_key or getattr(self.settings, "deepseek_token", None) or ""
+        api_key = self.settings.deepseek_api_key or ""
+        token = getattr(self.settings, "deepseek_token", None) or ""
+        if not api_key and token:
+            # Account session (userToken) path: talk to chat.deepseek.com like the
+            # website does, solving the DeepSeekHashV1 proof-of-work per request.
+            from .deepseek_web import chat_async
+
+            data = await chat_async(token, messages, timeout=self.timeout + 10)
+            return {
+                "reply": data["reply"],
+                "model": data.get("model") or "deepseek-chat-web",
+                "provider": "deepseek",
+                "usage": data.get("usage") or {},
+                "disabled": False,
+            }
         payload = {
             "model": self.settings.deepseek_model,
             "messages": messages,
@@ -441,7 +455,9 @@ class AssistantService:
         errors: list[str] = []
         if self.deepseek_configured or self._transport is not None:
             try:
-                return await asyncio.wait_for(self._deepseek(messages), timeout=self.timeout + 2)
+                web_only = bool(getattr(self.settings, "deepseek_token", None)) and not self.settings.deepseek_api_key
+                limit = self.timeout + (14 if web_only else 2)
+                return await asyncio.wait_for(self._deepseek(messages), timeout=limit)
             except Exception as exc:
                 errors.append(f"deepseek: {type(exc).__name__}: {str(exc)[:120]}")
 
