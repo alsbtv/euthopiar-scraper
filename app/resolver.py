@@ -604,7 +604,6 @@ class Resolver:
                     "playable": True,
                     "ssl_ok": _ssl_ok(candidate.url),
                     "alternative": candidate.alternative or None,
-                    "zzz_marker": True,
                 }
             )
 
