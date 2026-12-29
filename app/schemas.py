@@ -171,6 +171,8 @@ class ResolveSource(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     bytes_per_sec: float | None = None
     playable: bool = True
+    ssl_ok: bool | None = None
+    alternative: str | None = None
 
 
 class ResolveRequest(BaseModel):

@@ -274,12 +274,6 @@ def create_app(
             ],
         }
 
-    @app.get("/zzztest")
-    def zzztest() -> dict[str, Any]:
-        import app.resolver as _r, inspect
-        src = inspect.getsource(_r.Resolver) if hasattr(_r, "Resolver") else ""
-        return {"marker": "ZZZTEST123", "has_ssl_ok_src": "ssl_ok" in src, "resolver_file": getattr(_r, "__file__", "")}
-
     @app.get("/health", response_model=HealthResponse)
     def health(request: Request) -> dict[str, Any]:
         db_ok = True
@@ -287,7 +281,6 @@ def create_app(
             db.count_repos()
         except Exception:
             db_ok = False
-        import app.resolver as _r
         return {
             "status": "ok" if db_ok else "degraded",
             "service": "euthopiar-scraper",
@@ -295,8 +288,6 @@ def create_app(
             "time": now_iso(),
             "database": db_ok,
             "scan_running": scanner.is_running(),
-            "resolver_file": getattr(_r, "__file__", ""),
-            "resolver_has_ssl_ok": "ssl_ok" in getattr(_r, "_ssl_ok", {}).__code__.co_consts if hasattr(getattr(_r, "_ssl_ok", None), "__code__") else "unknown",
         }
 
     @app.get("/stats", response_model=StatsResponse)
