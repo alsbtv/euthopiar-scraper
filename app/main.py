@@ -276,7 +276,9 @@ def create_app(
 
     @app.get("/zzztest")
     def zzztest() -> dict[str, Any]:
-        return {"marker": "ZZZTEST123"}
+        import app.resolver as _r, inspect
+        src = inspect.getsource(_r.Resolver) if hasattr(_r, "Resolver") else ""
+        return {"marker": "ZZZTEST123", "has_ssl_ok_src": "ssl_ok" in src, "resolver_file": getattr(_r, "__file__", "")}
 
     @app.get("/health", response_model=HealthResponse)
     def health(request: Request) -> dict[str, Any]:
