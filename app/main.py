@@ -591,6 +591,7 @@ def create_app(
     ) -> dict[str, Any]:
         _wake_catalog()
         if local:
+            _search_started = time.monotonic()
             works_result = catalog.list_works(q=q, limit=limit, offset=offset)
             works_rows = works_result.get("works") or []
             for row in works_rows:
@@ -615,7 +616,7 @@ def create_app(
                 "items": index_items,
                 "limit": limit,
                 "offset": offset,
-                "elapsed_ms": 0,
+                "elapsed_ms": int((time.monotonic() - _search_started) * 1000),
             }
         selected = providers_order(providers_filter)
         statuses: dict[str, dict[str, Any]] = {}
