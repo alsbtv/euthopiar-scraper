@@ -380,6 +380,23 @@ def create_app(
         )
         if excluded:
             return {"work_id": work_id, "episodes": [], "count": 0}
+        # The app calls this when a work's page opens: warm the stream cache now so
+        # the play button hits a hot cache instead of scraping on demand.
+        try:
+            rows = catalog._rows("SELECT title, media_type FROM works WHERE work_id = ?", (work_id,))
+            if rows:
+                row = rows[0]
+                title = str(row.get("title") or "").strip()
+                media_type = str(row.get("media_type") or "movie").strip().lower()
+                keep_out = {"channel", "live", "sports", "sport", "jav", "porn", "audiobook", "other"}
+                if title and media_type not in keep_out:
+                    warm: dict[str, Any] = {"title": title, "type": media_type}
+                    if media_type in ("series", "anime", "tv"):
+                        warm["season"] = 1
+                        warm["episode"] = 1
+                    resolver.prewarm([warm])
+        except Exception:
+            pass
         return {
             "work_id": work_id,
             "episodes": catalog.episodes_for(work_id, limit=limit, offset=offset),

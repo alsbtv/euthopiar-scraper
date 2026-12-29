@@ -25,9 +25,9 @@ WEBVIEW_TYPES = ("embed", "youtube")
 
 # Hard upper bound on how long a /resolve request may hold the caller.
 try:
-    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "9.0"))
+    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "9.5"))
 except ValueError:
-    RESOLVE_WAIT_TIMEOUT = 9.0
+    RESOLVE_WAIT_TIMEOUT = 9.5
 
 _YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 _EMBED_MARKERS = ("/embed", "/player", "player.", "stream.", "megaplay", "vidsrc", "iframe", "/e/", "vidtube", "vidstream")
@@ -451,8 +451,8 @@ class Resolver:
         def _provider_timeout(name: str) -> float:
             # Hard budget: the whole resolve must answer within ~9 seconds.
             if name == "akwam":
-                return 8.0
-            return 6.0
+                return 7.0
+            return 5.0
 
         async def _collect_one(name: str, timeout: float | None = None):
             timeout = _provider_timeout(name) if timeout is None else timeout
@@ -488,7 +488,7 @@ class Resolver:
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
         # Probing shares the same hard budget as the providers above.
-        probe_timeout = max(1.2, min(5.0, RESOLVE_WAIT_TIMEOUT - (time.monotonic() - started_at) - 0.3))
+        probe_timeout = max(2.2, min(6.0, RESOLVE_WAIT_TIMEOUT - (time.monotonic() - started_at) - 0.2))
 
         async def _probe_one(candidate: LinkCandidate):
             if candidate.type in WEBVIEW_TYPES:
