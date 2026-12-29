@@ -281,6 +281,19 @@ class Resolver:
         self.clock = clock or time.time
         self._background_tasks: dict[str, asyncio.Task[Any]] = {}
 
+    def _cache_negative(self, cache_key: str, result: dict[str, Any], now: float) -> None:
+        """Cache a finished negative answer briefly so the app stops retrying at once."""
+        if self.db is None:
+            return
+        try:
+            expires_at = now + min(self.ttl, 120)
+            payload = dict(result)
+            payload["retry_after"] = None
+            payload["expires_at"] = expires_at
+            self.db.put_resolver_cache(cache_key, payload, expires_at)
+        except Exception:
+            pass
+
     def _provider_order(self, request: dict[str, Any]) -> list[str]:
         requested = (request.get("source") or "").strip().lower()
         chosen = [p.strip().lower() for p in (request.get("providers") or []) if str(p).strip()]
@@ -431,7 +444,10 @@ class Resolver:
                 return 10.0
             if name == "anikoto":
                 return 45.0
-            return 20.0
+            if name == "akwam":
+                # akwam needs a few search passes (deep paging + title variants).
+                return 35.0
+            return 25.0
 
         async def _collect_one(name: str, timeout: float | None = None):
             timeout = _provider_timeout(name) if timeout is None else timeout
@@ -507,9 +523,10 @@ class Resolver:
 
         if not probed:
             error = "all sources were web pages or unreachable"
-            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": 3, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
+            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:
                 self.db.add_resolve_log(request, attempts, False, error=error)
+                self._cache_negative(cache_key, result, now)
             return result
 
         preferred = parse_quality(request.get("preferred_quality")) if request.get("preferred_quality") else 0
@@ -588,9 +605,10 @@ class Resolver:
                     )
                 return embed_result
             error = "no playable sources yet"
-            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": 3, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
+            result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:
                 self.db.add_resolve_log(request, attempts, False, error=error)
+                self._cache_negative(cache_key, result, now)
             return result
 
         chosen, chosen_ct, chosen_bps = playable[0]

@@ -313,3 +313,52 @@ def test_live_providers_opt_in():
     for name, provider in providers.items():
         result = asyncio.run(check_provider(name, provider, "one"))
         assert result["passed"] >= 3, result
+
+
+# ------------------------------------------------------- localised title match
+
+from app.providers.base import BaseProvider
+
+
+class _TitleProvider(BaseProvider):
+    key = "fake"
+    name = "Fake"
+    base_url = "https://fake.test"
+
+    def __init__(self, rows):
+        super().__init__()
+        self.rows = rows
+        self.queries = []
+
+    async def search(self, query, limit=20):
+        self.queries.append(query)
+        return list(self.rows)
+
+    async def episodes(self, ref):
+        return [self.episode_item("https://fake.test/movie/1", 1.0, title="فيلم", season=1)]
+
+    async def links(self, episode_ref):
+        return [{"url": "https://cdn.test/movie.mp4", "quality": "1080p", "type": "mp4", "server": "s1"}]
+
+
+def test_resolve_accepts_localised_title_variant():
+    rows = [
+        {"id": "fake:series/1", "title": "Harry Potter", "type": "series", "url": "https://fake.test/series/1"},
+        {"id": "fake:movie/1", "title": "Harry Potter and the Sorcerer's Stone", "type": "movie", "url": "https://fake.test/movie/1"},
+    ]
+    provider = _TitleProvider(rows)
+    links = asyncio.run(
+        provider.resolve({"title": "Harry Potter and the Philosopher's Stone", "type": "movie"})
+    )
+    assert links and links[0]["url"] == "https://cdn.test/movie.mp4"
+
+
+def test_resolve_rejects_variant_with_different_number():
+    rows = [
+        {"id": "fake:movie/2", "title": "Harry Potter and the Deathly Hallows: Part 2", "type": "movie", "url": "https://fake.test/movie/2"},
+    ]
+    provider = _TitleProvider(rows)
+    with pytest.raises(ProviderError):
+        asyncio.run(
+            provider.resolve({"title": "Harry Potter and the Deathly Hallows: Part 1", "type": "movie"})
+        )

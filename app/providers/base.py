@@ -194,10 +194,6 @@ class BaseProvider:
         parsed_season, _ = parse_season_episode(title)
         if parsed_season is not None:
             search_title = title.split("الموسم")[0].split("Season")[0].strip() or title
-        results = await self.search(search_title, limit=10)
-        if not results:
-            raise ProviderError(f"{self.key}: no search results for '{search_title}'")
-
         # Strict title matching: reject results that are a different work even when
         # their title is similar (e.g. Boruto for Naruto, or an unrelated film).
         requested_type = str(
@@ -209,17 +205,66 @@ class BaseProvider:
             requested_type = "anime"
 
         wanted = normalize_title(search_title)
-        matched = [
-            r for r in results
-            if strict_title_match(search_title, str(r.get("title") or ""))
-        ]
-        if requested_type:
-            typed = [
-                r for r in matched
-                if str(r.get("type") or r.get("media_type") or "").strip().lower().replace("tv", "series") == requested_type
+
+        def _digits(value: str) -> list[str]:
+            return re.findall(r"\d+", value or "")
+
+        wanted_digits = _digits(wanted)
+
+        def _match(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            strict = [
+                r for r in rows
+                if strict_title_match(search_title, str(r.get("title") or ""))
             ]
-            if typed:
-                matched = typed
+            if not strict:
+                # Localised titles differ between the app catalogue and the provider
+                # (e.g. Philosopher's Stone vs Sorcerer's Stone). Accept a near-identical
+                # title of the same type, but never one whose numbers differ.
+                fuzzy: list[tuple[float, dict[str, Any]]] = []
+                for r in rows:
+                    cand_title = str(r.get("title") or "")
+                    ratio = difflib.SequenceMatcher(None, wanted, normalize_title(cand_title)).ratio()
+                    if ratio < 0.8:
+                        continue
+                    if wanted_digits != _digits(normalize_title(cand_title)):
+                        continue
+                    if requested_type:
+                        ctype = str(r.get("type") or r.get("media_type") or "").strip().lower().replace("tv", "series")
+                        if ctype and ctype != requested_type:
+                            continue
+                    fuzzy.append((ratio, r))
+                if fuzzy:
+                    strict = [max(fuzzy, key=lambda pair: pair[0])[1]]
+            if requested_type and strict:
+                typed = [
+                    r for r in strict
+                    if str(r.get("type") or r.get("media_type") or "").strip().lower().replace("tv", "series") == requested_type
+                ]
+                if typed:
+                    strict = typed
+            return strict
+
+        results = await self.search(search_title, limit=10)
+        if not results:
+            raise ProviderError(f"{self.key}: no search results for '{search_title}'")
+        matched = _match(results)
+        if not matched:
+            # Long titles with a localised subtitle often return nothing useful; try
+            # the leading words of the title ("Harry Potter") with deeper paging.
+            tokens = re.findall(r"[^\W_]+", search_title, flags=re.UNICODE)
+            variants: list[str] = []
+            for count in (2, 3):
+                if len(tokens) >= count + 2:
+                    candidate = " ".join(tokens[:count])
+                    if candidate and candidate != search_title and candidate not in variants:
+                        variants.append(candidate)
+            for variant in variants:
+                more = await self.search(variant, limit=200)
+                if not more:
+                    continue
+                matched = _match(more)
+                if matched:
+                    break
         if not matched:
             raise ProviderError(f"{self.key}: no strong title match for '{search_title}'")
         best = max(
