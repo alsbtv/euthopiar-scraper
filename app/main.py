@@ -131,7 +131,9 @@ def create_app(
         except Exception:
             pass
         try:
-            db.purge_resolver_cache(float("inf"))
+            with db._lock:
+                db._conn.execute("DELETE FROM resolver_cache")
+                db._conn.commit()
         except Exception:
             pass
         try:
