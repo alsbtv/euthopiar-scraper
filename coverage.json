@@ -1,35 +1,35 @@
 {
- "generated_at": "2026-12-29T05:42:56Z",
- "total": 1553,
- "classified": 1553,
+ "generated_at": "2026-12-29T14:28:20Z",
+ "total": 1555,
+ "classified": 1555,
  "unclassified": 0,
  "complete": true,
  "by_classification": {
-  "js": 699,
+  "js": 700,
   "kotlin": 844,
   "extractor": 7,
-  "dead": 3
+  "dead": 4
  },
  "by_status": {
-  "ok": 1550,
-  "failed": 2,
+  "ok": 1551,
+  "failed": 3,
   "proxy_required": 1
  },
  "by_kind": {
-  "stremio": 312,
+  "stremio": 314,
   "js_scraper": 395,
   "aniyomi": 844,
   "extractor": 2
  },
  "by_execution": {
-  "remote_addon": 307,
+  "remote_addon": 308,
   "server": 399,
   "device": 844,
-  "none": 3
+  "none": 4
  },
  "by_classification_status": {
   "js": {
-   "ok": 699
+   "ok": 700
   },
   "kotlin": {
    "ok": 844
@@ -38,7 +38,7 @@
    "ok": 7
   },
   "dead": {
-   "failed": 2,
+   "failed": 3,
    "proxy_required": 1
   }
  },
@@ -12386,6 +12386,18 @@
    "probe": null
   },
   {
+   "id": "itm_222f8b132549531d84c75506",
+   "addon_id": "community.stremioeasynews",
+   "name": "Easynews",
+   "kind": "stremio",
+   "repo_url": "https://ea627ddf0ee7-easynews.baby-beamup.club/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
    "id": "itm_2adefbce52f443e7dd5447c3",
    "addon_id": "community.easynews-plus",
    "name": "Easynews+",
@@ -13555,10 +13567,10 @@
    "name": "Kast Alldebrid",
    "kind": "stremio",
    "repo_url": "https://kast-addon-pi.tail47625d.ts.net/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Connection timed out after 15000 milliseconds. See https://curl.se/libcurl/c/libcurl-errors.html first for more details.",
+   "execution": "none",
    "probe": null
   },
   {
@@ -13855,6 +13867,18 @@
    "name": "Magyar TV",
    "kind": "stremio",
    "repo_url": "https://stremiptv.com/magyar/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
+   "id": "itm_a367a5c8bdcc8712b5323d26",
+   "addon_id": "com.mixtape.stremiomainelocalnews",
+   "name": "Maine News",
+   "kind": "stremio",
+   "repo_url": "https://a0da031547f5-stremio-mainelocalnews.baby-beamup.club/manifest.json",
    "classification": "js",
    "status": "ok",
    "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
@@ -14743,10 +14767,10 @@
    "name": "Music Concerts",
    "kind": "stremio",
    "repo_url": "https://7a82163c306e-stremio-concerts.baby-beamup.club/manifest.json",
-   "classification": "dead",
-   "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 504 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-504/\",\"",
-   "execution": "none",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
    "probe": null
   },
   {
@@ -16699,10 +16723,10 @@
    "name": "The Movie Database Addon",
    "kind": "stremio",
    "repo_url": "https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15000 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
+   "execution": "none",
    "probe": null
   },
   {
