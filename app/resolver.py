@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -21,6 +22,12 @@ from .normalize import normalize_title, season_key
 
 LINK_TYPES = ("hls", "mp4", "dash", "webm", "embed", "youtube", "direct")
 WEBVIEW_TYPES = ("embed", "youtube")
+
+# Hard upper bound on how long a /resolve request may hold the caller.
+try:
+    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "9.0"))
+except ValueError:
+    RESOLVE_WAIT_TIMEOUT = 9.0
 
 _YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 _EMBED_MARKERS = ("/embed", "/player", "player.", "stream.", "megaplay", "vidsrc", "iframe", "/e/", "vidtube", "vidstream")
@@ -395,12 +402,14 @@ class Resolver:
         # Return immediately when a cached/finished result is available; otherwise
         # wait briefly for the background task and ask the caller to retry.
         try:
-            result = await asyncio.wait_for(asyncio.shield(task), timeout=26.0)
+            result = await asyncio.wait_for(asyncio.shield(task), timeout=RESOLVE_WAIT_TIMEOUT)
         except asyncio.TimeoutError:
+            # The background task keeps running to warm the cache, but the caller
+            # gets a final answer now so the player can show an error.
             result = {
                 "ok": False,
-                "error": "resolve in progress",
-                "retry_after": 3,
+                "error": "resolve timed out",
+                "retry_after": None,
                 "attempts": [],
                 "sources": [],
                 "cached": False,
@@ -440,14 +449,14 @@ class Resolver:
         primary = (request.get("source") or "").strip().lower() or (provider_order[0] if provider_order else None)
 
         def _provider_timeout(name: str) -> float:
+            # Hard budget: the whole resolve must answer within 10 seconds.
             if name == "animegg":
-                return 10.0
+                return 6.0
             if name == "anikoto":
-                return 45.0
+                return 6.0
             if name == "akwam":
-                # akwam needs a few search passes (deep paging + title variants).
-                return 35.0
-            return 25.0
+                return 7.0
+            return 6.0
 
         async def _collect_one(name: str, timeout: float | None = None):
             timeout = _provider_timeout(name) if timeout is None else timeout
@@ -473,7 +482,7 @@ class Resolver:
             name != "animegg" and bool(cands) for name, cands in collected
         )
         if animegg_timed_out and not has_other_candidates and "animegg" in self.providers:
-            retry_candidates, retry_failure = await _collect_one("animegg", 20.0)
+            retry_candidates, retry_failure = await _collect_one("animegg", 4.0)
             if retry_failure:
                 attempts.append(retry_failure)
             else:
@@ -489,14 +498,14 @@ class Resolver:
                 try:
                     content_type, bps, is_video = await asyncio.wait_for(
                         asyncio.to_thread(_probe_source, candidate.url, candidate.headers),
-                        timeout=8.0,
+                        timeout=2.0,
                     )
                 except asyncio.TimeoutError:
                     content_type, bps, is_video = "", 0.0, False
             failure_reason = None
             if is_video and self.validator is not None:
                 try:
-                    ok, reason = await asyncio.wait_for(self.validator(candidate), timeout=3.0)
+                    ok, reason = await asyncio.wait_for(self.validator(candidate), timeout=1.5)
                 except asyncio.TimeoutError:
                     ok, reason = False, "validator timed out"
                 if not ok:
