@@ -1,22 +1,22 @@
 {
- "generated_at": "2026-12-28T21:56:59Z",
- "total": 1552,
- "classified": 1552,
+ "generated_at": "2026-12-29T05:42:56Z",
+ "total": 1553,
+ "classified": 1553,
  "unclassified": 0,
  "complete": true,
  "by_classification": {
   "js": 699,
   "kotlin": 844,
   "extractor": 7,
-  "dead": 2
+  "dead": 3
  },
  "by_status": {
   "ok": 1550,
-  "failed": 1,
+  "failed": 2,
   "proxy_required": 1
  },
  "by_kind": {
-  "stremio": 311,
+  "stremio": 312,
   "js_scraper": 395,
   "aniyomi": 844,
   "extractor": 2
@@ -25,7 +25,7 @@
   "remote_addon": 307,
   "server": 399,
   "device": 844,
-  "none": 2
+  "none": 3
  },
  "by_classification_status": {
   "js": {
@@ -38,7 +38,7 @@
    "ok": 7
   },
   "dead": {
-   "failed": 1,
+   "failed": 2,
    "proxy_required": 1
   }
  },
@@ -11402,6 +11402,18 @@
    "probe": null
   },
   {
+   "id": "itm_d686197cbf5e77c0e1ff7e6b",
+   "addon_id": "community.bharatbinge",
+   "name": "Bharat Binge",
+   "kind": "stremio",
+   "repo_url": "https://bharat-binge.semi-column.workers.dev/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
    "id": "itm_d6e661e9115a2f70fd4fdb0a",
    "addon_id": "com.aicat.public",
    "name": "Bingecat AI Assistant",
@@ -14731,10 +14743,10 @@
    "name": "Music Concerts",
    "kind": "stremio",
    "repo_url": "https://7a82163c306e-stremio-concerts.baby-beamup.club/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 504 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-504/\",\"",
+   "execution": "none",
    "probe": null
   },
   {
@@ -15352,7 +15364,7 @@
   {
    "id": "itm_2caeee286693dd53a784d828",
    "addon_id": "com.keopps.peerflix",
-   "name": "Peerflix",
+   "name": "Peerflix [RAW]",
    "kind": "stremio",
    "repo_url": "https://peerflix.mov/manifest.json",
    "classification": "js",
