@@ -449,13 +449,9 @@ class Resolver:
         primary = (request.get("source") or "").strip().lower() or (provider_order[0] if provider_order else None)
 
         def _provider_timeout(name: str) -> float:
-            # Hard budget: the whole resolve must answer within 10 seconds.
-            if name == "animegg":
-                return 6.0
-            if name == "anikoto":
-                return 6.0
+            # Hard budget: the whole resolve must answer within ~9 seconds.
             if name == "akwam":
-                return 7.0
+                return 8.0
             return 6.0
 
         async def _collect_one(name: str, timeout: float | None = None):
@@ -491,6 +487,9 @@ class Resolver:
 
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
+        # Probing shares the same hard budget as the providers above.
+        probe_timeout = max(1.2, min(5.0, RESOLVE_WAIT_TIMEOUT - (time.monotonic() - started_at) - 0.3))
+
         async def _probe_one(candidate: LinkCandidate):
             if candidate.type in WEBVIEW_TYPES:
                 content_type, bps, is_video = "text/html", 0.0, True
@@ -498,7 +497,7 @@ class Resolver:
                 try:
                     content_type, bps, is_video = await asyncio.wait_for(
                         asyncio.to_thread(_probe_source, candidate.url, candidate.headers),
-                        timeout=2.0,
+                        timeout=probe_timeout,
                     )
                 except asyncio.TimeoutError:
                     content_type, bps, is_video = "", 0.0, False

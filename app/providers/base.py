@@ -272,6 +272,9 @@ class BaseProvider:
             key=lambda r: difflib.SequenceMatcher(None, wanted, normalize_title(r["title"])).ratio(),
         )
         ref = self.strip_id(best["id"])
+        # akwam movie pages carry the watch link directly: skip the extra episodes fetch.
+        if self.key == "akwam" and str(best.get("type") or "").strip().lower() == "movie":
+            return await self.links(str(best["id"]))
         eps = await self.episodes(ref)
         if not eps:
             raise ProviderError(f"{self.key}: no episodes for '{best['title']}'")
