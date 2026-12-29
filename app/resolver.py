@@ -365,7 +365,11 @@ class Resolver:
                     if isinstance(src, dict):
                         src["headers"] = sanitize_headers(src.get("headers") or {})
                         src.setdefault("playable", str(src.get("type") or "").lower() in {"hls", "mp4", "dash", "webm"})
+                        src.setdefault("ssl_ok", _ssl_ok(str(src.get("url") or "")))
+                        src.setdefault("alternative", None)
                 cached["sources"] = cached_sources
+                cached.setdefault("ssl_ok", _ssl_ok(str(cached.get("url") or "")))
+                cached.setdefault("alternative", None)
                 cached["elapsed_ms"] = int((time.monotonic() - started_at) * 1000)
                 return cached
 

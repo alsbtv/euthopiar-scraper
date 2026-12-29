@@ -595,6 +595,10 @@ def create_app(
             works_rows = works_result.get("works") or []
             for row in works_rows:
                 row.setdefault("title_ar", "")
+                row.setdefault("id", str(row.get("work_id") or ""))
+                row.setdefault("source", "cache")
+                row.setdefault("source_name", "الكاتالوج الموحد")
+                row.setdefault("poster", row.get("poster") or None)
             total_idx = 0
             index_items: list[dict[str, Any]] = []
             if include_index:
