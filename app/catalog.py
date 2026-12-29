@@ -24,7 +24,7 @@ from typing import Any, Iterable
 from .config import Settings
 from .db import Database, now_iso
 from .fetch import Fetcher
-from .localize import has_arabic, translate_genres
+from .localize import has_arabic, translate_genres, translate_genres_en
 from .normalize import normalize_title
 
 # Types that never appear in the cache responses (/bootstrap, /works, /search).
@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS works (
     description TEXT NOT NULL DEFAULT '',
     genres TEXT NOT NULL DEFAULT '[]',
     rating REAL,
+    popularity REAL NOT NULL DEFAULT 0,
+    genres_en TEXT NOT NULL DEFAULT '[]',
     episode_count INTEGER NOT NULL DEFAULT 0,
     sources_count INTEGER NOT NULL DEFAULT 0,
     imdb_id TEXT NOT NULL DEFAULT '',
@@ -239,6 +241,8 @@ class UnifiedCatalog:
                 ("title_ar", "TEXT NOT NULL DEFAULT ''"),
                 ("overview_ar", "TEXT NOT NULL DEFAULT ''"),
                 ("genres_ar", "TEXT NOT NULL DEFAULT '[]'"),
+                ("popularity", "REAL NOT NULL DEFAULT 0"),
+                ("genres_en", "TEXT NOT NULL DEFAULT '[]'"),
             ):
                 if column not in existing:
                     self.db._conn.execute(f"ALTER TABLE works ADD COLUMN {column} {ddl}")
@@ -263,7 +267,7 @@ class UnifiedCatalog:
             self.db._conn.commit()
 
     # ------------------------------------------------------------- seed queue
-    def seed_tasks(self, force: bool = False, max_catalogs_per_addon: int = 6) -> dict[str, Any]:
+    def seed_tasks(self, force: bool = False, max_catalogs_per_addon: int = 12) -> dict[str, Any]:
         """Queue every catalog exposed by every indexed addon."""
         items = self._rows(
             "SELECT id, addon_id, name, kind, repo_url, catalogs, types FROM items "
@@ -383,7 +387,7 @@ class UnifiedCatalog:
         where = f"WHERE {' AND '.join(clauses)}"
         total = self._scalar(f"SELECT COUNT(*) FROM works {where}", params) or 0
         rows = self._rows(
-            f"SELECT * FROM works {where} ORDER BY episode_count DESC, updated_at DESC LIMIT ? OFFSET ?",
+            f"SELECT * FROM works {where} ORDER BY popularity DESC, rating DESC, sources_count DESC, updated_at DESC LIMIT ? OFFSET ?",
             [*params, int(limit), int(offset)],
         )
         for row in rows:
@@ -397,9 +401,14 @@ class UnifiedCatalog:
         arabic = _json_list(row.get("genres_ar"))
         if not arabic and original:
             arabic = translate_genres([str(g) for g in original])
+        english = _json_list(row.get("genres_en"))
+        if not english and original:
+            english = translate_genres_en([str(g) for g in original])
         row["genres_ar"] = arabic
+        row["genres_en"] = english
         row["genres_original"] = original
         row["genres"] = arabic or original
+        row["popularity"] = row.get("popularity") or 0
         if not row.get("title_ar") and has_arabic(row.get("title")):
             row["title_ar"] = row.get("title") or ""
         row.setdefault("title_ar", "")
@@ -484,6 +493,24 @@ class UnifiedCatalog:
             self._commit()
         return {"merged": merged, "renamed": renamed}
 
+    def purge_excluded(self) -> dict[str, int]:
+        """Remove excluded media types from works/episodes/work_sources."""
+        placeholders = ", ".join("?" for _ in EXCLUDED_MEDIA_TYPES)
+        params = list(EXCLUDED_MEDIA_TYPES)
+        with self.db._lock:  # noqa: SLF001
+            before = self.db._conn.execute(
+                f"SELECT COUNT(*) FROM works WHERE media_type IN ({placeholders})", params
+            ).fetchone()[0]
+            work_ids = [r[0] for r in self.db._conn.execute(
+                f"SELECT work_id FROM works WHERE media_type IN ({placeholders})", params
+            ).fetchall()]
+            for wid in work_ids:
+                self.db._conn.execute("DELETE FROM episodes WHERE work_id = ?", (wid,))
+                self.db._conn.execute("DELETE FROM work_sources WHERE work_id = ?", (wid,))
+            self.db._conn.execute(f"DELETE FROM works WHERE media_type IN ({placeholders})", params)
+            self.db._conn.commit()
+        return {"purged": before, "work_ids": len(work_ids)}
+
     def backfill_localization(self) -> int:
         """Fill Arabic genres and Arabic titles for every work (idempotent)."""
         rows = self._rows(
@@ -537,9 +564,9 @@ class UnifiedCatalog:
         """Sections served straight from the cache while the queue keeps filling."""
         sections: list[dict[str, Any]] = []
         picks = [
-            ("trending", "الأكثر حلقات", "episode_count DESC, sources_count DESC"),
+            ("trending", "الأكثر شعبية", "popularity DESC, rating DESC, sources_count DESC"),
             ("fresh", "أضيف حديثًا", "updated_at DESC"),
-            ("popular", "الأكثر مصادر", "sources_count DESC, episode_count DESC"),
+            ("popular", "الأكثر مصادر", "sources_count DESC, popularity DESC, rating DESC"),
         ]
         for section_id, title, order in picks:
             rows = self._rows(
@@ -728,20 +755,35 @@ class UnifiedCatalog:
         genres = meta.get("genres") or meta.get("genre") or []
         genres = [str(g) for g in genres] if isinstance(genres, list) else []
         genres_ar = translate_genres(genres)
+        genres_en = translate_genres_en(genres)
         title_ar = str(meta.get("title_ar") or (title if has_arabic(title) else "")).strip()
         overview_ar = str(meta.get("overview_ar") or "").strip()
         rating = meta.get("imdbRating")
+        if rating in (None, ""):
+            rating = meta.get("rating")
         try:
             rating = float(rating) if rating not in (None, "") else None
         except (TypeError, ValueError):
             rating = None
+        if rating is not None:
+            if rating > 10:
+                rating = rating / 10.0
+            if rating > 10:
+                rating = 10.0
+        popularity = meta.get("popularity")
+        try:
+            popularity = float(popularity) if popularity not in (None, "") else None
+        except (TypeError, ValueError):
+            popularity = None
+        if popularity is None:
+            popularity = float(meta.get("vote_count") or 0) or 0.0
         imdb_id = str(meta.get("imdb_id") or "").strip()
         tmdb_id = str(meta.get("tmdb_id") or "").strip()
         anilist_id = str(meta.get("anilist_id") or "").strip()
         now = now_iso()
         self._write(
-            "INSERT INTO works (work_id, dedupe_key, title, year, media_type, poster, description, genres, rating, imdb_id, tmdb_id, anilist_id, title_ar, overview_ar, genres_ar, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO works (work_id, dedupe_key, title, year, media_type, poster, description, genres, rating, popularity, imdb_id, tmdb_id, anilist_id, title_ar, overview_ar, genres_ar, genres_en, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(work_id) DO UPDATE SET "
             "year = COALESCE(works.year, excluded.year), "
             "poster = CASE WHEN works.poster = '' THEN excluded.poster ELSE works.poster END, "
@@ -750,12 +792,14 @@ class UnifiedCatalog:
             "genres_ar = CASE WHEN works.genres_ar IN ('', '[]') THEN excluded.genres_ar ELSE works.genres_ar END, "
             "title_ar = CASE WHEN works.title_ar = '' THEN excluded.title_ar ELSE works.title_ar END, "
             "overview_ar = CASE WHEN works.overview_ar = '' THEN excluded.overview_ar ELSE works.overview_ar END, "
+            "popularity = COALESCE(works.popularity, excluded.popularity), "
+            "genres_en = CASE WHEN works.genres_en IN ('', '[]') THEN excluded.genres_en ELSE works.genres_en END, "
             "rating = COALESCE(works.rating, excluded.rating), "
             "imdb_id = CASE WHEN works.imdb_id = '' THEN excluded.imdb_id ELSE works.imdb_id END, "
             "tmdb_id = CASE WHEN works.tmdb_id = '' THEN excluded.tmdb_id ELSE works.tmdb_id END, "
             "anilist_id = CASE WHEN works.anilist_id = '' THEN excluded.anilist_id ELSE works.anilist_id END, "
             "updated_at = excluded.updated_at",
-            (work_id, key, title, year, media_type, poster, description, json.dumps(genres), rating, imdb_id, tmdb_id, anilist_id, title_ar, overview_ar, json.dumps(genres_ar, ensure_ascii=False), now),
+            (work_id, key, title, year, media_type, poster, description, json.dumps(genres), rating, popularity if popularity is not None else 0.0, imdb_id, tmdb_id, anilist_id, title_ar, overview_ar, json.dumps(genres_ar, ensure_ascii=False), json.dumps(genres_en, ensure_ascii=False), now),
         )
         if meta_id:
             source_url = ""

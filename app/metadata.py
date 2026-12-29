@@ -91,6 +91,11 @@ def _score(value: Any) -> float | None:
         return None
     if number <= 0:
         return None
+    # Normalize every score to a 0-10 scale.
+    if number > 10:
+        number = number / 10.0
+    if number > 10:
+        number = 10.0
     return round(number, 1)
 
 
@@ -211,7 +216,7 @@ class MetadataService:
             "title_ar": title_ar,
             "overview": clean_text(row.get("synopsis")),
             "overview_ar": "",
-            "score": _score(float(row["score"]) * 10) if row.get("score") else None,
+            "score": _score(row.get("score")) if row.get("score") else None,
             "genres": [g.get("name") for g in row.get("genres") or [] if g.get("name")],
             "year": row.get("year"),
             "episodes": row.get("episodes"),

@@ -243,7 +243,7 @@ class AnikotoProvider(BaseProvider):
                     response = _requests.post(
                         "https://enc-dec.app/api/dec-megaplay",
                         json={"text": enc},
-                        timeout=10,
+                        timeout=30,
                         impersonate="chrome",
                     )
                     return response.json()

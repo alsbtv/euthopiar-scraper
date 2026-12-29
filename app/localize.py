@@ -174,3 +174,97 @@ def translate_genres(genres: list[str] | None) -> list[str]:
         seen.add(folded)
         out.append(value)
     return out
+
+
+# Czech genre names -> Arabic.
+_CZECH_GENRES: dict[str, str] = {
+    "akční": "أكشن",
+    "dobrodružné": "مغامرة",
+    "animovaný": "رسوم متحركة",
+    "komedie": "كوميديا",
+    "krimi": "جريمة",
+    "dokumentární": "وثائقي",
+    "rodinný": "عائلي",
+    "fantastický": "فانتازيا",
+    "historický": "تاريخي",
+    "horor": "رعب",
+    "hudební": "موسيقى",
+    "mysteriózní": "غموض",
+    "romantický": "رومانسي",
+    "válečný": "حرب",
+    "životopisný": "سيرة ذاتية",
+    "sportovní": "رياضة",
+    "dětský": "أطفال",
+}
+GENRE_TRANSLATIONS.update(_CZECH_GENRES)
+
+GENRE_EN: dict[str, str] = {
+    "akční": "Action",
+    "dobrodružné": "Adventure",
+    "animovaný": "Animation",
+    "komedie": "Comedy",
+    "krimi": "Crime",
+    "dokumentární": "Documentary",
+    "rodinný": "Family",
+    "fantastický": "Fantasy",
+    "horor": "Horror",
+    "hudební": "Music",
+    "mysteriózní": "Mystery",
+    "romantický": "Romance",
+    "válečný": "War",
+    "životopisný": "Biography",
+    "sportovní": "Sport",
+    "dětský": "Kids",
+    "боевик": "Action",
+    "приключения": "Adventure",
+    "комедия": "Comedy",
+    "драма": "Drama",
+    "фантастика": "Science Fiction",
+    "фэнтези": "Fantasy",
+    "фентези": "Fantasy",
+    "ужасы": "Horror",
+    "триллер": "Thriller",
+    "детектив": "Mystery",
+    "мелодрама": "Romance",
+    "документальный": "Documentary",
+    "семейный": "Family",
+    "криминал": "Crime",
+    "военный": "War",
+    "история": "History",
+    "биография": "Biography",
+    "мюзикл": "Music",
+    "спорт": "Sport",
+    "аниме": "Anime",
+    "мультфильм": "Animation",
+    "детский": "Kids",
+}
+
+
+def translate_genre_en(genre: str) -> str:
+    raw = (genre or "").strip()
+    if not raw:
+        return ""
+    key = " ".join(raw.lower().replace("_", " ").split())
+    if key in GENRE_EN:
+        return GENRE_EN[key]
+    key_alt = key.replace("-", " ")
+    if key_alt in GENRE_EN:
+        return GENRE_EN[key_alt]
+    if raw.isascii():
+        return raw
+    return raw
+
+
+def translate_genres_en(genres: list[str] | None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for genre in genres or []:
+        value = translate_genre_en(str(genre))
+        if not value:
+            continue
+        folded = value.strip().lower()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        out.append(value)
+    return out

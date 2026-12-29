@@ -135,6 +135,7 @@ def create_app(
         except Exception as exc:  # pragma: no cover - defensive
             startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
         try:
+            startup["purged"] = catalog.purge_excluded()
             startup["media_types"] = catalog.normalize_media_types()
             startup["localized"] = catalog.backfill_localization()
         except Exception as exc:  # pragma: no cover - defensive
@@ -578,10 +579,34 @@ def create_app(
         status: str | None = Query(default=None, description="Registry filter for indexed addons"),
         providers_filter: str | None = Query(default=None, alias="providers", description="Comma-separated sources"),
         include_index: bool = Query(default=True, description="Also search the indexed addon registry"),
+        local: bool = Query(default=False, description="Local cache only, no providers"),
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         _wake_catalog()
+        if local:
+            works_result = catalog.list_works(q=q, limit=limit, offset=offset)
+            works_rows = works_result.get("works") or []
+            for row in works_rows:
+                row.setdefault("title_ar", "")
+            total_idx = 0
+            index_items: list[dict[str, Any]] = []
+            if include_index:
+                total_idx, index_items = db.search(q=q, limit=limit, offset=offset, kind=kind, status=status)
+                for item in index_items:
+                    if item.get("logo"):
+                        item["logo"] = signer.sign(item["logo"])
+            return {
+                "query": q,
+                "results": works_rows,
+                "results_total": len(works_rows),
+                "providers_status": [],
+                "total": works_result.get("total", 0) + total_idx,
+                "items": index_items,
+                "limit": limit,
+                "offset": offset,
+                "elapsed_ms": 0,
+            }
         selected = providers_order(providers_filter)
         statuses: dict[str, dict[str, Any]] = {}
         results: list[dict[str, Any]] = []

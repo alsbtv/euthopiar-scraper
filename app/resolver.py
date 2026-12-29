@@ -53,6 +53,28 @@ def detect_link_type(raw_url: str) -> str:
     return "direct"
 
 
+def _ssl_ok(url: str) -> bool:
+    """Best-effort check that the URL's TLS certificate is valid."""
+    raw = (url or "").strip()
+    if not raw or not raw.lower().startswith("https://"):
+        return True
+    try:
+        import socket
+        import ssl
+
+        parsed = urlparse(raw)
+        host = parsed.hostname
+        if not host:
+            return True
+        port = parsed.port or 443
+        context = ssl.create_default_context()
+        with socket.create_connection((host, port), timeout=5) as sock:
+            with context.wrap_socket(sock, server_hostname=host):
+                return True
+    except Exception:
+        return False
+
+
 def player_for_type(link_type: str) -> str:
     """Media3 is the single player; WebView is allowed only for embed and YouTube."""
     return "webview" if link_type in WEBVIEW_TYPES else "media3"
@@ -152,6 +174,7 @@ class LinkCandidate:
     type: str = "direct"
     server: str = ""
     label: str = ""
+    alternative: str = ""
     headers: dict[str, str] = field(default_factory=dict)
 
     @classmethod
@@ -172,6 +195,7 @@ class LinkCandidate:
             type=link_type,
             server=str(data.get("server") or ""),
             label=str(data.get("label") or quality),
+            alternative=str(data.get("alternative") or ""),
             headers={str(k): str(v) for k, v in (data.get("headers") or {}).items()},
         )
 
@@ -522,6 +546,8 @@ class Resolver:
                         "headers": sanitize_headers(cand.headers),
                         "bytes_per_sec": 0.0,
                         "playable": False,
+                        "ssl_ok": _ssl_ok(cand.url),
+                        "alternative": cand.alternative or None,
                     }
                     for cand, _ct, _bps in embeds[:5]
                 ]
@@ -538,6 +564,8 @@ class Resolver:
                     "headers": sanitize_headers(embed_candidate.headers),
                     "bytes_per_sec": 0.0,
                     "content_type": "text/html",
+                    "ssl_ok": _ssl_ok(embed_candidate.url),
+                    "alternative": embed_candidate.alternative or None,
                     "sources": embed_sources,
                     "attempts": attempts,
                     "expires_in": int(min(self.ttl, 120)),
@@ -572,6 +600,8 @@ class Resolver:
                     "headers": sanitize_headers(candidate.headers),
                     "bytes_per_sec": bps,
                     "playable": True,
+                    "ssl_ok": _ssl_ok(candidate.url),
+                    "alternative": candidate.alternative or None,
                 }
             )
 
@@ -588,6 +618,8 @@ class Resolver:
             "headers": sanitize_headers(chosen.headers),
             "bytes_per_sec": chosen_bps,
             "content_type": chosen_ct,
+            "ssl_ok": _ssl_ok(chosen.url),
+            "alternative": chosen.alternative or None,
             "sources": sources,
             "attempts": attempts,
             "expires_in": int(self.ttl),
