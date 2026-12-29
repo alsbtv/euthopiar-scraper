@@ -281,6 +281,7 @@ def create_app(
             db.count_repos()
         except Exception:
             db_ok = False
+        import app.resolver as _r
         return {
             "status": "ok" if db_ok else "degraded",
             "service": "euthopiar-scraper",
@@ -288,6 +289,8 @@ def create_app(
             "time": now_iso(),
             "database": db_ok,
             "scan_running": scanner.is_running(),
+            "resolver_file": getattr(_r, "__file__", ""),
+            "resolver_has_ssl_ok": "ssl_ok" in getattr(_r, "_ssl_ok", {}).__code__.co_consts if hasattr(getattr(_r, "_ssl_ok", None), "__code__") else "unknown",
         }
 
     @app.get("/stats", response_model=StatsResponse)
