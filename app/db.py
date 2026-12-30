@@ -447,6 +447,12 @@ class Database:
                 ).fetchone()
                 if row:
                     break
+            if row is None:
+                # Fallback: substring match in case the stored value has a prefix/suffix.
+                like = f"%{tid}%"
+                row = self._conn.execute(
+                    "SELECT * FROM works WHERE tmdb_id LIKE ? LIMIT 1", (like,)
+                ).fetchone()
         return dict(row) if row else None
 
     def get_item(self, item_id: str, include_raw: bool = True) -> dict[str, Any] | None:
