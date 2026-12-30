@@ -25,7 +25,7 @@ WEBVIEW_TYPES = ("embed", "youtube")
 
 # Hard upper bound on how long a /resolve request may hold the caller.
 try:
-    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "8.0"))
+    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "10.0"))
 except ValueError:
     RESOLVE_WAIT_TIMEOUT = 9.5
 
@@ -479,7 +479,8 @@ class Resolver:
         primary = (request.get("source") or "").strip().lower() or (provider_order[0] if provider_order else None)
 
         def _provider_timeout(name: str) -> float:
-            # Raise per-provider ceiling; runs are parallel.
+            if name == "akwam":
+                return 8.0
             return 6.0
 
         async def _collect_one(name: str, timeout: float | None = None):
