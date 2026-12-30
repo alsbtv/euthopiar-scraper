@@ -479,10 +479,8 @@ class Resolver:
         primary = (request.get("source") or "").strip().lower() or (provider_order[0] if provider_order else None)
 
         def _provider_timeout(name: str) -> float:
-            # Hard budget: the whole resolve must answer within ~9 seconds.
-            if name == "akwam":
-                return 7.0
-            return 5.0
+            # Raise per-provider ceiling; runs are parallel.
+            return 6.0
 
         async def _collect_one(name: str, timeout: float | None = None):
             timeout = _provider_timeout(name) if timeout is None else timeout
