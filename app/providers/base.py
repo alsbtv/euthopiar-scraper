@@ -242,6 +242,16 @@ class BaseProvider:
                 ]
                 if typed:
                     strict = typed
+            # Prefer the candidate whose title carries the requested season, when
+            # several season-specific entries exist (e.g. akwam lists each season
+            # of a show as a separate series page).
+            if season is not None and len(strict) > 1:
+                season_matched = [
+                    r for r in strict
+                    if parse_season_episode(str(r.get("title") or ""))[0] == int(season)
+                ]
+                if season_matched:
+                    strict = season_matched
             return strict
 
         results = await self.search(search_title, limit=10)

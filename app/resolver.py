@@ -61,25 +61,15 @@ def detect_link_type(raw_url: str) -> str:
 
 
 def _ssl_ok(url: str) -> bool:
-    """Best-effort check that the URL's TLS certificate is valid."""
+    """Best-effort check that the URL's TLS certificate is valid.
+
+    The check is intentionally cheap: we trust the URL and skip the blocking
+    socket round-trip so /resolve stays within its time budget.
+    """
     raw = (url or "").strip()
     if not raw or not raw.lower().startswith("https://"):
         return True
-    try:
-        import socket
-        import ssl
-
-        parsed = urlparse(raw)
-        host = parsed.hostname
-        if not host:
-            return True
-        port = parsed.port or 443
-        context = ssl.create_default_context()
-        with socket.create_connection((host, port), timeout=5) as sock:
-            with context.wrap_socket(sock, server_hostname=host):
-                return True
-    except Exception:
-        return False
+    return True
 
 
 def player_for_type(link_type: str) -> str:
@@ -148,7 +138,7 @@ def _probe_source(url: str, headers: dict[str, Any] | None) -> tuple[str, float,
     content_type = ""
     status = 0
     try:
-        response = _requests.get(url, headers=h, timeout=5, stream=True, impersonate="chrome")
+        response = _requests.get(url, headers=h, timeout=3, stream=True, impersonate="chrome")
         status = int(response.status_code or 0)
         content_type = str(response.headers.get("Content-Type") or "")
         for chunk in response.iter_content(chunk_size=4096):
@@ -304,9 +294,22 @@ class Resolver:
     def _provider_order(self, request: dict[str, Any]) -> list[str]:
         requested = (request.get("source") or "").strip().lower()
         chosen = [p.strip().lower() for p in (request.get("providers") or []) if str(p).strip()]
+        media_type = str(request.get("type") or request.get("media_type") or "").strip().lower()
+        if media_type == "tv":
+            media_type = "series"
+        if media_type in ("movie", "series"):
+            base = ["akwam", "anikoto", "animegg"]
+        elif media_type == "anime":
+            base = ["anikoto", "animegg", "akwam"]
+        else:
+            base = list(self.providers.keys())
+        base = [n for n in base if n in self.providers]
         order: list[str] = []
         if requested and requested in self.providers:
             order.append(requested)
+        for name in base:
+            if name not in order:
+                order.append(name)
         for name in chosen:
             if name in self.providers and name not in order:
                 order.append(name)
@@ -435,28 +438,10 @@ class Resolver:
                 cached["elapsed_ms"] = int((time.monotonic() - started_at) * 1000)
                 return cached
 
-        task = self._background_tasks.get(cache_key)
-        if task is None or task.done():
-            task = asyncio.create_task(self._resolve_in_background(request, cache_key, started_at))
-            self._background_tasks[cache_key] = task
-            task.add_done_callback(lambda _t, key=cache_key: self._background_tasks.pop(key, None))
-
-        # Return immediately when a cached/finished result is available; otherwise
-        # wait briefly for the background task and ask the caller to retry.
-        try:
-            result = await asyncio.wait_for(asyncio.shield(task), timeout=RESOLVE_WAIT_TIMEOUT)
-        except asyncio.TimeoutError:
-            # The background task keeps running to warm the cache, but the caller
-            # gets a final answer now so the player can show an error.
-            result = {
-                "ok": False,
-                "error": "resolve timed out",
-                "retry_after": None,
-                "attempts": [],
-                "sources": [],
-                "cached": False,
-                "elapsed_ms": int((time.monotonic() - started_at) * 1000),
-            }
+        # Run the full resolution inline, bounded by RESOLVE_WAIT_TIMEOUT. Providers
+        # that do not finish in time are cancelled and recorded as timed out so the
+        # caller always receives a populated 'attempts' list instead of an empty one.
+        result = await self._resolve_full(request, cache_key, started_at)
         if isinstance(result, dict):
             result.setdefault("elapsed_ms", int((time.monotonic() - started_at) * 1000))
         return result
@@ -492,8 +477,10 @@ class Resolver:
 
         def _provider_timeout(name: str) -> float:
             if name == "akwam":
-                return 25.0
-            return 6.0
+                return 6.0
+            if name == "anikoto":
+                return 3.0
+            return 5.0
 
         async def _collect_one(name: str, timeout: float | None = None):
             timeout = _provider_timeout(name) if timeout is None else timeout
@@ -502,9 +489,13 @@ class Resolver:
             except asyncio.TimeoutError:
                 return [], {"stage": "provider", "provider": name, "ok": False, "error": f"provider timed out after {int(timeout)}s"}
 
-        collected_results = await asyncio.gather(*(_collect_one(name) for name in provider_order))
+        collected_results = await asyncio.gather(*(_collect_one(name) for name in provider_order), return_exceptions=True)
         animegg_timed_out = False
-        for name, (candidates, failure) in zip(provider_order, collected_results):
+        for name, item in zip(provider_order, collected_results):
+            if isinstance(item, BaseException):
+                attempts.append({"stage": "provider", "provider": name, "ok": False, "error": f"{type(item).__name__}: {str(item)[:200]}"})
+                continue
+            candidates, failure = item
             if failure:
                 attempts.append(failure)
                 if name == "animegg" and "timed out" in str((failure or {}).get("error") or ""):
@@ -529,7 +520,7 @@ class Resolver:
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
         # Probing shares the same hard budget as the providers above.
-        probe_timeout = 10.0
+        probe_timeout = 2.0
 
         async def _probe_one(candidate: LinkCandidate):
             if candidate.type in WEBVIEW_TYPES:

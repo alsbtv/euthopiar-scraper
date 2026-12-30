@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 from selectolax.lexbor import LexborHTMLParser
 
-from ..normalize import strict_title_match
+from ..normalize import parse_season_episode, strict_title_match
 from .base import BaseProvider, extract_subtitle_links
 from .http import ProviderError
 
@@ -161,6 +161,9 @@ class AkwamProvider(BaseProvider):
         url = self._abs_ref(ref)
         text, _ = await self._get(url)
         tree = LexborHTMLParser(text)
+        title_node = tree.css_first("h1.entry-title") or tree.css_first("h1")
+        page_title = title_node.text(strip=True) if title_node is not None else ""
+        season = parse_season_episode(page_title)[0] or 1
         episodes: list[dict[str, Any]] = []
         seen: set[str] = set()
         for link in tree.css("a[href*='/episode/']"):
@@ -179,13 +182,13 @@ class AkwamProvider(BaseProvider):
             caption = caption_node.text(strip=True) if caption_node is not None else ""
             numbers = _NUMBER.findall(caption) or _NUMBER.findall(name)
             number = float(numbers[-1]) if numbers else float(len(episodes) + 1)
-            episodes.append(self.episode_item(ep_url, number, title=name or None, season=1))
+            episodes.append(self.episode_item(ep_url, number, title=name or None, season=season))
         if episodes:
             episodes.sort(key=lambda e: float(e.get("number") or 0))
             return episodes
         # Movies: a single pseudo episode when a watch button exists.
         if tree.css_first("a.link-show") is not None:
-            return [self.episode_item(url, 1.0, title="فيلم", season=1)]
+            return [self.episode_item(url, 1.0, title="فيلم", season=season)]
         return []
 
     # ----------------------------------------------------------------- links

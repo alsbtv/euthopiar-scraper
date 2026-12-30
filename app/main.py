@@ -753,7 +753,7 @@ def create_app(
 
         async def _run(name: str) -> None:
             try:
-                tracks = await _provider_call(providers[name].subtitles(target))
+                tracks = await asyncio.wait_for(providers[name].subtitles(target), timeout=60.0)
                 by_source[name] = [dict(t, source=t.get("source") or name) for t in (tracks or [])]
             except Exception as exc:
                 by_source[name] = []
