@@ -1,18 +1,18 @@
 {
- "generated_at": "2026-12-30T13:35:22Z",
+ "generated_at": "2026-12-30T23:14:59Z",
  "total": 1556,
  "classified": 1556,
  "unclassified": 0,
  "complete": true,
  "by_classification": {
-  "js": 698,
+  "js": 694,
   "kotlin": 844,
   "extractor": 6,
-  "dead": 8
+  "dead": 12
  },
  "by_status": {
-  "ok": 1548,
-  "failed": 7,
+  "ok": 1544,
+  "failed": 11,
   "proxy_required": 1
  },
  "by_kind": {
@@ -22,24 +22,24 @@
   "extractor": 2
  },
  "by_execution": {
-  "remote_addon": 306,
+  "remote_addon": 302,
   "server": 398,
-  "device": 844,
-  "none": 8
+  "none": 12,
+  "device": 844
  },
  "by_classification_status": {
   "js": {
-   "ok": 698
+   "ok": 694
+  },
+  "dead": {
+   "failed": 11,
+   "proxy_required": 1
   },
   "kotlin": {
    "ok": 844
   },
   "extractor": {
    "ok": 6
-  },
-  "dead": {
-   "failed": 7,
-   "proxy_required": 1
   }
  },
  "execution_notes": {
@@ -511,10 +511,10 @@
    "name": "AltyaziTR",
    "kind": "stremio",
    "repo_url": "https://altyazi-stremio.online/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15000 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
+   "execution": "none",
    "probe": null
   },
   {
@@ -11419,10 +11419,10 @@
    "name": "Bharat Binge",
    "kind": "stremio",
    "repo_url": "https://bharat-binge.semi-column.workers.dev/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 429 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/\",\"title\":\"E",
+   "execution": "none",
    "probe": null
   },
   {
@@ -16735,10 +16735,10 @@
    "name": "The Movie Database Addon",
    "kind": "stremio",
    "repo_url": "https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15001 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
+   "execution": "none",
    "probe": null
   },
   {
@@ -17875,10 +17875,10 @@
    "name": "WATCHO",
    "kind": "stremio",
    "repo_url": "https://watcho3.rafaelzioneverest.workers.dev/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 429 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/\",\"title\":\"E",
+   "execution": "none",
    "probe": null
   },
   {
