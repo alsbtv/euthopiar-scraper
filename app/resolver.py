@@ -564,7 +564,6 @@ class Resolver:
             result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:
                 self.db.add_resolve_log(request, attempts, False, error=error)
-                self._cache_negative(cache_key, result, now)
             return result
 
         preferred = parse_quality(request.get("preferred_quality")) if request.get("preferred_quality") else 0
@@ -644,7 +643,6 @@ class Resolver:
             result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:
                 self.db.add_resolve_log(request, attempts, False, error=error)
-                self._cache_negative(cache_key, result, now)
             return result
 
         chosen, chosen_ct, chosen_bps = playable[0]
