@@ -480,7 +480,7 @@ class Resolver:
 
         def _provider_timeout(name: str) -> float:
             if name == "akwam":
-                return 15.0
+                return 25.0
             return 6.0
 
         async def _collect_one(name: str, timeout: float | None = None):
