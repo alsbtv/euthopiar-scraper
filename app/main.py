@@ -358,11 +358,13 @@ def create_app(
     @app.get("/works")
     async def works(
         q: str | None = Query(default=None, max_length=200),
+        query: str | None = Query(default=None, max_length=200),
         media_type: str | None = Query(default=None, max_length=20),
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         _wake_catalog()
+        q = q or query
         result = catalog.list_works(q=q, media_type=media_type, limit=limit, offset=offset)
         await _localize_rows(result["works"], budget=4.0, limit=10)
         return result
@@ -598,16 +600,20 @@ def create_app(
 
     @app.get("/search", response_model=SearchResponse)
     async def search(
-        q: str = Query(..., min_length=1, max_length=200),
+        q: str | None = Query(default=None, min_length=1, max_length=200),
+        query: str | None = Query(default=None, min_length=1, max_length=200),
         kind: str | None = Query(default=None, description="Registry filter for indexed addons"),
         status: str | None = Query(default=None, description="Registry filter for indexed addons"),
         providers_filter: str | None = Query(default=None, alias="providers", description="Comma-separated sources"),
         include_index: bool = Query(default=True, description="Also search the indexed addon registry"),
-        local: bool = Query(default=False, description="Local cache only, no providers"),
+        local: bool = Query(default=True, description="Local cache only, no providers"),
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         _wake_catalog()
+        q = q or query
+        if not q:
+            raise HTTPException(status_code=422, detail="provide 'q' or 'query'")
         if local:
             _search_started = time.monotonic()
             works_result = catalog.list_works(q=q, limit=limit, offset=offset)
@@ -720,6 +726,8 @@ def create_app(
     async def resolve(payload: ResolveRequest) -> dict[str, Any]:
         request = payload.model_dump(exclude_none=True)
         result = await resolver.resolve(request)
+        if result.get("error") and not result.get("reason"):
+            result["reason"] = result.get("error")
         for attempt in result.get("attempts") or []:
             if attempt.get("provider") and attempt["provider"] not in providers:
                 attempt["provider"] = str(attempt["provider"])[:40]

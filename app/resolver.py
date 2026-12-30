@@ -25,7 +25,7 @@ WEBVIEW_TYPES = ("embed", "youtube")
 
 # Hard upper bound on how long a /resolve request may hold the caller.
 try:
-    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "9.5"))
+    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "8.0"))
 except ValueError:
     RESOLVE_WAIT_TIMEOUT = 9.5
 
@@ -371,6 +371,36 @@ class Resolver:
 
     async def resolve(self, request: dict[str, Any]) -> dict[str, Any]:
         started_at = time.monotonic()
+        # Resolve foreign (tmdb:...) references to a local title/season/episode.
+        url = str(request.get("url") or "").strip()
+        if url.lower().startswith("tmdb:"):
+            parts = url.split(":")
+            tmdb_id = parts[1].strip() if len(parts) > 1 else ""
+            if len(parts) > 2 and request.get("season") is None:
+                try:
+                    request["season"] = int(parts[2])
+                except (TypeError, ValueError):
+                    pass
+            if len(parts) > 3 and request.get("episode") is None:
+                try:
+                    request["episode"] = float(parts[3])
+                except (TypeError, ValueError):
+                    pass
+            if tmdb_id and not (request.get("title") or "").strip():
+                work = None
+                if self.db is not None and hasattr(self.db, "get_work_by_tmdb"):
+                    try:
+                        work = self.db.get_work_by_tmdb(tmdb_id)
+                    except Exception:
+                        work = None
+                if work:
+                    request["title"] = str(work.get("title") or "").strip()
+                    if request.get("year") is None and work.get("year"):
+                        request["year"] = work.get("year")
+                    mt = str(work.get("media_type") or "").strip().lower()
+                    if mt and not request.get("type"):
+                        request["type"] = mt
+            request["url"] = ""
         now = self.clock()
         cache_key = build_cache_key(request)
         if self.db is not None:
@@ -604,9 +634,7 @@ class Resolver:
                     "elapsed_ms": int((time.monotonic() - started_at) * 1000),
                 }
                 if self.db is not None:
-                    payload = dict(embed_result)
-                    payload["expires_at"] = embed_expires_at
-                    self.db.put_resolver_cache(cache_key, payload, embed_expires_at)
+                    # Do not cache embed pages as final results.
                     self.db.add_resolve_log(
                         request, attempts, True,
                         source=embed_candidate.source, quality=embed_candidate.quality, link_type="embed",

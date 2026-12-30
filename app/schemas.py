@@ -218,6 +218,7 @@ class ResolveResponse(BaseModel):
     elapsed_ms: int | None = None
     retry_after: int | None = None
     error: str | None = None
+    reason: str | None = None
 
 
 # ------------------------------------------------------------------- subtitles

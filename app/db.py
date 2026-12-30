@@ -430,6 +430,15 @@ class Database:
         data["stream_support"] = bool(data.get("stream_support"))
         return data
 
+    def get_work_by_tmdb(self, tmdb_id: str) -> dict[str, Any] | None:
+        if not tmdb_id:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM works WHERE tmdb_id = ? LIMIT 1", (str(tmdb_id),)
+            ).fetchone()
+        return dict(row) if row else None
+
     def get_item(self, item_id: str, include_raw: bool = True) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()

@@ -377,9 +377,15 @@ class UnifiedCatalog:
         clauses: list[str] = [f"media_type NOT IN {_EXCLUDED_SQL}"]
         params: list[Any] = []
         if q:
-            clauses.append("(title LIKE ? OR title_ar LIKE ? OR dedupe_key LIKE ?)")
-            like = f"%{q.strip()}%"
-            params.extend([like, like, f"%{normalize_title(q)}%"])
+            needle = q.strip()
+            like = f"%{needle}%"
+            nlike = f"%{normalize_title(needle)}%"
+            clauses.append(
+                "(title LIKE ? OR title_ar LIKE ? OR dedupe_key LIKE ? "
+                "OR genres LIKE ? OR genres_ar LIKE ? OR genres_en LIKE ? "
+                "OR description LIKE ?)"
+            )
+            params.extend([like, like, nlike, like, like, like, like])
         if media_type:
             wanted = normalize_media_type(media_type)
             clauses.append(f"{_TYPE_EXPR} = ?")
@@ -390,6 +396,21 @@ class UnifiedCatalog:
             f"SELECT * FROM works {where} ORDER BY popularity DESC, rating DESC, sources_count DESC, updated_at DESC LIMIT ? OFFSET ?",
             [*params, int(limit), int(offset)],
         )
+        if not rows and q and offset == 0:
+            import difflib
+            needle = normalize_title(q.strip()).lower()
+            all_rows = self._rows(
+                f"SELECT * FROM works WHERE media_type NOT IN {_EXCLUDED_SQL}"
+            )
+            scored = []
+            for r in all_rows:
+                title_n = normalize_title(str(r.get("title") or "")).lower()
+                ratio = difflib.SequenceMatcher(None, needle, title_n).ratio()
+                if ratio >= 0.72 or needle in title_n or title_n in needle:
+                    scored.append((ratio, r))
+            scored.sort(key=lambda x: (-x[0],))
+            rows = [r for _, r in scored[:limit]]
+            total = len(rows)
         for row in rows:
             self._format_work_row(row)
         return {"total": total, "limit": limit, "offset": offset, "works": rows}

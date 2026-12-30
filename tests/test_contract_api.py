@@ -182,7 +182,7 @@ def test_content_contract_endpoints(tmp_path, make_settings):
         assert client.get("/title/unknown:watch/x").status_code == 404
 
         # /search combines provider results and indexed addons
-        search = client.get("/search", params={"q": "one"}).json()
+        search = client.get("/search", params={"q": "one", "local": "false"}).json()
         assert search["results_total"] == 2
         assert {r["source"] for r in search["results"]} == {"anikoto", "animegg"}
         assert search["total"] == 1
