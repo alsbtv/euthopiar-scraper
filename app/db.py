@@ -433,10 +433,20 @@ class Database:
     def get_work_by_tmdb(self, tmdb_id: str) -> dict[str, Any] | None:
         if not tmdb_id:
             return None
+        tid = str(tmdb_id).strip()
+        candidates = [tid]
+        if not tid.lower().startswith("tmdb:"):
+            candidates.append("tmdb:" + tid)
+        else:
+            candidates.append(tid.split(":", 1)[-1].strip())
         with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM works WHERE tmdb_id = ? LIMIT 1", (str(tmdb_id),)
-            ).fetchone()
+            row = None
+            for cand in candidates:
+                row = self._conn.execute(
+                    "SELECT * FROM works WHERE tmdb_id = ? LIMIT 1", (cand,)
+                ).fetchone()
+                if row:
+                    break
         return dict(row) if row else None
 
     def get_item(self, item_id: str, include_raw: bool = True) -> dict[str, Any] | None:
