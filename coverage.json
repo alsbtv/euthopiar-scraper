@@ -1,18 +1,18 @@
 {
- "generated_at": "2026-12-30T04:43:23Z",
+ "generated_at": "2026-12-30T13:35:22Z",
  "total": 1556,
  "classified": 1556,
  "unclassified": 0,
  "complete": true,
  "by_classification": {
-  "js": 697,
+  "js": 698,
   "kotlin": 844,
   "extractor": 6,
-  "dead": 9
+  "dead": 8
  },
  "by_status": {
-  "ok": 1547,
-  "failed": 8,
+  "ok": 1548,
+  "failed": 7,
   "proxy_required": 1
  },
  "by_kind": {
@@ -22,14 +22,14 @@
   "extractor": 2
  },
  "by_execution": {
-  "remote_addon": 305,
+  "remote_addon": 306,
   "server": 398,
   "device": 844,
-  "none": 9
+  "none": 8
  },
  "by_classification_status": {
   "js": {
-   "ok": 697
+   "ok": 698
   },
   "kotlin": {
    "ok": 844
@@ -38,7 +38,7 @@
    "ok": 6
   },
   "dead": {
-   "failed": 8,
+   "failed": 7,
    "proxy_required": 1
   }
  },
@@ -12787,10 +12787,10 @@
    "name": "FrostStream (desativado)",
    "kind": "stremio",
    "repo_url": "https://froststream.cloutteam.com/manifest.json",
-   "classification": "dead",
-   "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 525 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-525/\",\"",
-   "execution": "none",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
    "probe": null
   },
   {
@@ -13675,10 +13675,10 @@
    "name": "KOD",
    "kind": "stremio",
    "repo_url": "https://kod-three.vercel.app/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 402 error",
+   "execution": "none",
    "probe": null
   },
   {
@@ -16735,10 +16735,10 @@
    "name": "The Movie Database Addon",
    "kind": "stremio",
    "repo_url": "https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json",
-   "classification": "dead",
-   "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15001 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
-   "execution": "none",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
    "probe": null
   },
   {
