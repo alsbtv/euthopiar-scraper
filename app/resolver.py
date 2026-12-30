@@ -517,7 +517,7 @@ class Resolver:
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
         # Probing shares the same hard budget as the providers above.
-        probe_timeout = max(2.2, min(6.0, RESOLVE_WAIT_TIMEOUT - (time.monotonic() - started_at) - 0.2))
+        probe_timeout = 10.0
 
         async def _probe_one(candidate: LinkCandidate):
             if candidate.type in WEBVIEW_TYPES:
