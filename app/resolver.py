@@ -504,23 +504,13 @@ class Resolver:
             collected.append((name, candidates))
             gathered.extend(candidates)
 
-        # Only retry animegg when no other provider produced anything at all:
-        # the extra 30s wait made every cold resolve outlast the client timeout.
-        has_other_candidates = any(
-            name != "animegg" and bool(cands) for name, cands in collected
-        )
-        if animegg_timed_out and not has_other_candidates and "animegg" in self.providers:
-            retry_candidates, retry_failure = await _collect_one("animegg", 4.0)
-            if retry_failure:
-                attempts.append(retry_failure)
-            else:
-                collected.append(("animegg", retry_candidates))
-                gathered.extend(retry_candidates)
+        # Skip the animegg retry: it made cold resolves outlast the client timeout
+        # on slow hosts without improving results.
 
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
         # Probing shares the same hard budget as the providers above.
-        probe_timeout = 2.0
+        probe_timeout = 1.0
 
         async def _probe_one(candidate: LinkCandidate):
             if candidate.type in WEBVIEW_TYPES:
