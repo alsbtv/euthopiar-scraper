@@ -267,7 +267,7 @@ class UnifiedCatalog:
             self.db._conn.commit()
 
     # ------------------------------------------------------------- seed queue
-    def seed_tasks(self, force: bool = False, max_catalogs_per_addon: int = 12) -> dict[str, Any]:
+    def seed_tasks(self, force: bool = False, max_catalogs_per_addon: int = 40) -> dict[str, Any]:
         """Queue every catalog exposed by every indexed addon."""
         items = self._rows(
             "SELECT id, addon_id, name, kind, repo_url, catalogs, types FROM items "
@@ -749,14 +749,30 @@ class UnifiedCatalog:
             metas = payload.get("metas") or []
             if not isinstance(metas, list):
                 metas = []
+            skip_match = re.search(r"/skip=(\d+)\.json$", task["url"])
+            skip = int(skip_match.group(1)) if skip_match else 0
             queued_meta = 0
+            stats = {"new": 0}
             for meta in metas:
                 if not isinstance(meta, dict):
                     continue
-                self._upsert_work(meta, task)
-                if queued_meta < meta_budget and normalize_media_type(str(meta.get("type") or "")) in ("series", "anime"):
+                self._upsert_work(meta, task, stats=stats)
+                if (
+                    skip == 0
+                    and queued_meta < meta_budget
+                    and normalize_media_type(str(meta.get("type") or "")) in ("series", "anime")
+                ):
                     queued_meta += self._queue_meta(meta, task)
             self._commit()
+            # Stremio catalogs paginate with /skip=N.json; keep walking while the
+            # pages bring real new works so the catalog grows as deep as the addon goes.
+            next_skip = skip + max(len(metas), 1)
+            if (
+                len(metas) >= 10
+                and stats["new"] >= max(3, len(metas) // 5)
+                and next_skip <= self.settings.cache_max_skip
+            ):
+                self._queue_catalog_page(task, next_skip)
             return {"ok": True, "error": None, "items": len(metas)}
         # kind == 'meta'
         meta = payload.get("meta") or {}
@@ -789,7 +805,32 @@ class UnifiedCatalog:
         )
         return 1
 
-    def _upsert_work(self, meta: dict[str, Any], task: dict[str, Any], keep_task_source: bool = False) -> str:
+    def _queue_catalog_page(self, task: dict[str, Any], skip: int) -> bool:
+        match = re.match(r"^(.*)/catalog/([^/]+)/([^/]+?)(?:/skip=\d+)?\.json$", task["url"])
+        if not match:
+            return False
+        base, media_type, catalog_id = match.group(1), match.group(2), match.group(3)
+        url = catalog_url(base, media_type, catalog_id, skip)
+        task_id = "cat_" + _digest(url)[:20]
+        if self._scalar("SELECT 1 FROM cache_tasks WHERE id = ?", (task_id,)):
+            return False
+        now = now_iso()
+        self._write(
+            "INSERT OR IGNORE INTO cache_tasks (id, kind, url, source_name, addon_id, media_type, created_at, updated_at) "
+            "VALUES (?, 'catalog', ?, ?, ?, ?, ?, ?)",
+            (
+                task_id,
+                url,
+                task.get("source_name") or "",
+                task.get("addon_id") or "",
+                task.get("media_type") or media_type,
+                now,
+                now,
+            ),
+        )
+        return True
+
+    def _upsert_work(self, meta: dict[str, Any], task: dict[str, Any], keep_task_source: bool = False, stats: dict[str, int] | None = None) -> str:
         title = clean_display_title(str(meta.get("name") or meta.get("title") or "").strip())
         media_type = normalize_media_type(str(meta.get("type") or task.get("media_type") or ""))
         meta_id = str(meta.get("id") or task.get("meta_id") or "").strip()
@@ -801,6 +842,10 @@ class UnifiedCatalog:
         year = parse_year(meta.get("releaseInfo"), meta.get("year"))
         key = dedupe_key(title, year, media_type)
         work_id = work_id_for(key)
+        if stats is not None:
+            existing = self._scalar("SELECT 1 FROM works WHERE work_id = ?", (work_id,))
+            if not existing:
+                stats["new"] = stats.get("new", 0) + 1
         poster = str(meta.get("poster") or meta.get("background") or "").strip()
         description = str(meta.get("description") or "").strip()[:2000]
         genres = meta.get("genres") or meta.get("genre") or []

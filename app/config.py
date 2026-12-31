@@ -109,6 +109,8 @@ class Settings:
     cache_task_timeout: float = field(default_factory=lambda: _float("CACHE_TASK_TIMEOUT_SECONDS", 12.0))
     cache_max_attempts: int = field(default_factory=lambda: max(1, _int("CACHE_MAX_ATTEMPTS", 3)))
     cache_meta_budget: int = field(default_factory=lambda: max(0, _int("CACHE_META_BUDGET", 300)))
+    cache_max_skip: int = field(default_factory=lambda: max(0, _int("CACHE_MAX_SKIP", 50000)))
+    cache_snapshot_url: str | None = field(default_factory=lambda: os.getenv("CACHE_SNAPSHOT_URL") or None)
 
     # Production sources & resolver
     providers_enabled: bool = field(default_factory=lambda: _bool("PROVIDERS_ENABLED", True))

@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .assistant import AssistantService, ServiceDisabled
 from .browser import BrowserService
-from .cache_snapshot import load_cache
+from .cache_snapshot import export_cache, load_cache
+from .remote_snapshot import download_snapshot, upload_snapshot
 from .catalog import UnifiedCatalog
 from .config import Settings
 from .db import Database, now_iso
@@ -148,6 +149,12 @@ def create_app(
             startup["cache_snapshot"] = load_cache(catalog, settings.cache_snapshot_path)
         except Exception as exc:  # pragma: no cover - defensive
             startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
+        if settings.cache_snapshot_url and not catalog._scalar("SELECT COUNT(*) FROM works"):  # noqa: SLF001
+            try:
+                startup["cache_snapshot_download"] = download_snapshot(settings.cache_snapshot_url, settings.cache_snapshot_path)
+                startup["cache_snapshot"] = load_cache(catalog, settings.cache_snapshot_path, force=True)
+            except Exception as exc:  # pragma: no cover - defensive
+                startup["cache_snapshot_download"] = {"downloaded": False, "error": f"{type(exc).__name__}: {exc}"}
         try:
             startup["purged"] = catalog.purge_excluded()
             startup["media_types"] = catalog.normalize_media_types()
@@ -278,7 +285,7 @@ def create_app(
                 "/home", "/title/{id}", "/resolve", "/subtitles", "/schedule",
                 "/assistant/chat", "/translate", "/bootstrap", "/cache/status",
                 "/works", "/works/{id}/episodes", "/scan", "/scan/status", "/repos",
-                "/export", "/admin/jobs/sync", "/admin/jobs/health",
+                "/export", "/admin/jobs/sync", "/admin/jobs/health", "/admin/jobs/cache/export",
             ],
         }
 
@@ -452,6 +459,15 @@ def create_app(
             "count": len(items),
             "to": target,
         }
+
+    @app.post("/admin/jobs/cache/export", dependencies=[Depends(require_admin)])
+    async def cache_export(upload: bool = Query(default=True)) -> dict[str, Any]:
+        tmp_path = settings.cache_snapshot_path.with_suffix(".export.json.gz")
+        exported = await asyncio.to_thread(export_cache, catalog, tmp_path)
+        result: dict[str, Any] = {"export": exported, "status": catalog.status()}
+        if upload:
+            result["remote"] = await asyncio.to_thread(upload_snapshot, tmp_path)
+        return result
 
     @app.post("/admin/jobs/cache", dependencies=[Depends(require_admin)])
     async def cache_job(
