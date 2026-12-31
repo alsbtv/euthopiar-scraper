@@ -194,7 +194,7 @@ class BrowserService:
                 if url:
                     await self._mcp_call("browser_navigate", {"url": url, "waitUntil": "load"})
                 pattern = args.get("pattern")
-                js = """() => {
+                js = """(function(){
                     const html = document.documentElement.outerHTML || '';
                     const pick = (re) => [...new Set((html.match(re) || []))];
                     const links = Array.from(document.querySelectorAll('a')).map(a=>a.href).filter(Boolean);
@@ -208,18 +208,25 @@ class BrowserService:
                       mp4: pick(/https?:\\/\\/[^\\s"'<>]+\\.mp4[^\\s"'<>]*/g),
                       subtitles: pick(/https?:\\/\\/[^\\s"'<>]+\\.(vtt|srt|ass)[^\\s"'<>]*/g)
                     };
-                }"""
+                })()"""
                 raw = await self._mcp_call("browser_evaluate", {"expression": js, "timeoutMs": 10000})
                 # raw is text; try parse JSON
                 data = None
-                try:
-                    data = json.loads(raw) if isinstance(raw, str) else raw
-                except Exception:
-                    # maybe wrapped
+                if isinstance(raw, (dict, list)):
+                    data = raw
+                elif isinstance(raw, str):
                     try:
-                        data = json.loads(str(raw))
+                        data = json.loads(raw)
                     except Exception:
-                        data = {"raw": raw}
+                        import re as _re
+                        m = _re.search(r"\{.*\}", raw, _re.S)
+                        if m:
+                            try:
+                                data = json.loads(m.group(0))
+                            except Exception:
+                                data = None
+                if data is None:
+                    data = {"raw": raw}
                 if isinstance(data, dict) and pattern:
                     try:
                         import re
