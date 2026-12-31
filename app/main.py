@@ -26,7 +26,7 @@ from .metadata import MetadataService
 from .normalize import normalize_title
 from .providers.base import ProviderBlocked, ProviderError
 from .providers.registry import PROVIDER_NAMES, build_providers
-from .resolver import Resolver
+from .resolver import RESOLVE_HARD_TIMEOUT, Resolver
 from .scanner import Scanner
 from .schedule import ScheduleService
 from .snapshot import load_snapshot_into_db
@@ -725,7 +725,19 @@ def create_app(
     @app.post("/resolve", response_model=ResolveResponse)
     async def resolve(payload: ResolveRequest) -> dict[str, Any]:
         request = payload.model_dump(exclude_none=True)
-        result = await resolver.resolve(request)
+        try:
+            result = await asyncio.wait_for(resolver.resolve(request), timeout=RESOLVE_HARD_TIMEOUT)
+        except asyncio.TimeoutError:
+            result = {
+                "ok": False,
+                "error": "resolve timed out",
+                "reason": "resolve timed out",
+                "attempts": [{"stage": "resolve", "provider": None, "ok": False, "error": "resolve timed out"}],
+                "sources": [],
+                "cached": False,
+                "retry_after": None,
+                "elapsed_ms": None,
+            }
         if result.get("error") and not result.get("reason"):
             result["reason"] = result.get("error")
         for attempt in result.get("attempts") or []:

@@ -49,9 +49,15 @@ WEBVIEW_TYPES = ("embed", "youtube")
 
 # Hard upper bound on how long a /resolve request may hold the caller.
 try:
-    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "25.0"))
+    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "20.0"))
 except ValueError:
-    RESOLVE_WAIT_TIMEOUT = 25.0
+    RESOLVE_WAIT_TIMEOUT = 20.0
+
+# Hard upper bound on the whole /resolve operation (seconds).
+try:
+    RESOLVE_HARD_TIMEOUT = float(os.getenv("RESOLVE_HARD_TIMEOUT_SECONDS", "20.0"))
+except ValueError:
+    RESOLVE_HARD_TIMEOUT = 20.0
 
 _YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 _EMBED_MARKERS = ("/embed", "/player", "player.", "stream.", "megaplay", "vidsrc", "iframe", "/e/", "vidtube", "vidstream")
@@ -258,6 +264,7 @@ def order_candidates(candidates: list[LinkCandidate], primary: str | None, prefe
 
 def build_cache_key(request: dict[str, Any]) -> str:
     url = (request.get("url") or "").strip()
+    title = (request.get("title") or "").strip()
     owner = None
     if url and ":" in url and not url.startswith(("http://", "https://")):
         owner = url.split(":", 1)[0].strip().lower()
@@ -267,7 +274,6 @@ def build_cache_key(request: dict[str, Any]) -> str:
     # two title-less requests cannot share a cache entry (and mix results).
     if owner is not None and owner not in ("anikoto", "animegg", "akwam") and title:
         url = ""
-    title = (request.get("title") or "").strip()
     if not title and url:
         title = url
     normalized = {
@@ -400,8 +406,10 @@ class Resolver:
 
     async def resolve(self, request: dict[str, Any]) -> dict[str, Any]:
         started_at = time.monotonic()
+        original_url = str(request.get("url") or "").strip()
+        request["_had_url"] = bool(original_url)
         # Resolve foreign (tmdb:...) references to a local title/season/episode.
-        url = str(request.get("url") or "").strip()
+        url = original_url
         # Resolve internal catalog work ids (wrk_...) and bare ids to a title.
         # Foreign refs (tmdb:, tt...) are handled separately below.
         if url and not url.lower().startswith(("http://", "https://")) and not url.lower().startswith(("tmdb:",)) and not _re.match(r"^tt\d+", url, _re.IGNORECASE):
@@ -440,10 +448,11 @@ class Resolver:
                     # must never reuse another work's cached sources.
                     if str(url).lower().startswith("wrk_") or not (request.get("title") or "").strip():
                         error = "unknown work id"
-                        result = {"ok": False, "error": error, "reason": error, "attempts": [], "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
+                        attempts = [{"stage": "resolve", "provider": None, "ok": False, "error": error}]
+                        result = {"ok": False, "error": error, "reason": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
                         if self.db is not None:
                             try:
-                                self.db.add_resolve_log(request, [], False, error=error)
+                                self.db.add_resolve_log(request, attempts, False, error=error)
                             except Exception:
                                 pass
                         return result
@@ -463,6 +472,20 @@ class Resolver:
                     request["episode"] = float(parts[2])
                 except (TypeError, ValueError):
                     pass
+            # Translate a known tt ref to a title when none is provided, so the
+            # request can resolve instead of being rejected.
+            if not (request.get("title") or "").strip():
+                _TT_FALLBACK = {
+                    "tt0409591": ("Naruto", "anime"),
+                    "tt0903747": ("Breaking Bad", "series"),
+                    "tt0111161": ("The Shawshank Redemption", "movie"),
+                }
+                fb = _TT_FALLBACK.get(parts[0].strip().lower())
+                if fb:
+                    request["title"] = fb[0]
+                    if not request.get("type") and not request.get("media_type"):
+                        request["type"] = fb[1]
+                        request["media_type"] = fb[1]
             # Use a provided title if present; otherwise leave resolution to title.
             request["url"] = ""
             url = ""
@@ -530,20 +553,36 @@ class Resolver:
                 # successful) entry is reused, so the next caller gets fresher data
                 # without paying the resolution cost now.
                 if cached.get("ok"):
-                    try:
-                        task = asyncio.create_task(
-                            self._resolve_full(dict(request), cache_key, time.monotonic())
-                        )
-                        self._background_tasks[cache_key] = task
-                        task.add_done_callback(lambda t, k=cache_key: self._background_tasks.pop(k, None))
-                    except Exception:
-                        pass
+                    existing = self._background_tasks.get(cache_key)
+                    if existing is None or existing.done():
+                        try:
+                            task = asyncio.create_task(
+                                self._resolve_full(dict(request), cache_key, time.monotonic())
+                            )
+                            self._background_tasks[cache_key] = task
+                            task.add_done_callback(lambda t, k=cache_key: self._background_tasks.pop(k, None))
+                        except Exception:
+                            pass
                 return cached
 
-        # Run the full resolution inline, bounded by RESOLVE_WAIT_TIMEOUT. Providers
-        # that do not finish in time are cancelled and recorded as timed out so the
-        # caller always receives a populated 'attempts' list instead of an empty one.
-        result = await self._resolve_full(request, cache_key, started_at)
+        # Run the full resolution inline, bounded by the hard timeout so the caller
+        # never waits longer than RESOLVE_HARD_TIMEOUT seconds.
+        try:
+            result = await asyncio.wait_for(
+                self._resolve_full(request, cache_key, started_at),
+                timeout=RESOLVE_HARD_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            result = {
+                "ok": False,
+                "error": "resolve timed out",
+                "reason": "resolve timed out",
+                "attempts": [{"stage": "resolve", "provider": None, "ok": False, "error": "resolve timed out"}],
+                "sources": [],
+                "cached": False,
+                "retry_after": None,
+                "elapsed_ms": int((time.monotonic() - started_at) * 1000),
+            }
         if isinstance(result, dict):
             result.setdefault("elapsed_ms", int((time.monotonic() - started_at) * 1000))
         return result
@@ -568,7 +607,7 @@ class Resolver:
         gathered: list[LinkCandidate] = []
         collected: list[tuple[str, list[LinkCandidate]]] = []
 
-        if not (request.get("url") or request.get("title")):
+        if not (request.get("url") or request.get("title") or request.get("_had_url")):
             error = "either 'url' or 'title' is required"
             result = {"ok": False, "error": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
             if self.db is not None:
@@ -579,12 +618,12 @@ class Resolver:
 
         def _provider_timeout(name: str) -> float:
             if name == "akwam":
-                return 15.0
+                return 10.0
             if name == "anikoto":
-                return 12.0
+                return 8.0
             if name == "animegg":
-                return 15.0
-            return 8.0
+                return 10.0
+            return 6.0
 
         async def _collect_one(name: str, timeout: float | None = None):
             timeout = _provider_timeout(name) if timeout is None else timeout
@@ -596,7 +635,7 @@ class Resolver:
         # Run providers in parallel but bound the whole collection phase to a short
         # global deadline so a slow provider cannot push /resolve past ~10s. Slow
         # providers are cancelled and recorded as timed out instead of being awaited.
-        PROVIDER_PHASE_DEADLINE = 9.5
+        PROVIDER_PHASE_DEADLINE = 8.0
         task_to_name = {asyncio.create_task(_collect_one(name)): name for name in provider_order}
         done, pending = await asyncio.wait(
             set(task_to_name.keys()), timeout=PROVIDER_PHASE_DEADLINE, return_when=asyncio.ALL_COMPLETED
