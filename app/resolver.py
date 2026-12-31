@@ -479,8 +479,8 @@ class Resolver:
             if name == "akwam":
                 return 8.0
             if name == "anikoto":
-                return 3.0
-            return 5.0
+                return 5.0
+            return 8.0
 
         async def _collect_one(name: str, timeout: float | None = None):
             timeout = _provider_timeout(name) if timeout is None else timeout
