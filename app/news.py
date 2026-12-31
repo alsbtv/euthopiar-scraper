@@ -20,7 +20,7 @@ SOURCES: list[dict[str, Any]] = [
     {"id": "animecorner", "name": "Anime Corner", "url": "https://animecorner.me/feed/", "types": ["anime"]},
     {"id": "animeherald", "name": "Anime Herald", "url": "https://animeherald.com/feed/", "types": ["anime"]},
     {"id": "animesenpai", "name": "Anime Senpai", "url": "https://animesenpai.net/feed/", "types": ["anime"]},
-    {"id": "crunchyroll", "name": "Crunchyroll News", "url": "https://www.crunchyroll.com/newsrss", "types": ["anime"]},
+    {"id": "animeuknews", "name": "Anime UK News", "url": "https://www.animeuknews.net/feed", "types": ["anime"]},
     {"id": "variety", "name": "Variety", "url": "https://variety.com/feed/", "types": ["movies", "series"]},
     {"id": "deadline", "name": "Deadline", "url": "https://deadline.com/feed/", "types": ["movies", "series"]},
     {"id": "thr", "name": "The Hollywood Reporter", "url": "https://www.hollywoodreporter.com/feed/", "types": ["movies", "series"]},
@@ -133,8 +133,21 @@ COUNTRY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "latin": ("telenovela", "mexican", "mexico", "spanish-language", "colombian", "brazilian", "argentine", "latin american"),
 }
 
+# Word-start patterns so short words like "war" do not match "awards".
+_GENRE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    genre: tuple(re.compile(r"\b" + re.escape(word) + r"\w*") for word in words)
+    for genre, words in GENRE_KEYWORDS.items()
+}
+
 _TAG_RE = re.compile(r"<[^>]+>")
 _SPACE_RE = re.compile(r"\s+")
+
+
+# Word-start patterns so short words like "war" do not match "awards".
+_GENRE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    genre: tuple(re.compile(r"\b" + re.escape(word) + r"\w*") for word in words)
+    for genre, words in GENRE_KEYWORDS.items()
+}
 
 
 def _clean(text: str | None) -> str:
@@ -244,8 +257,8 @@ def _detect_type(source: dict[str, Any], text: str) -> str | None:
 
 
 def classify(text: str, news_type: str, source: dict[str, Any]) -> tuple[list[str], str | None]:
-    lowered = " " + text.lower() + " "
-    genres = [g for g, words in GENRE_KEYWORDS.items() if any(w in lowered for w in words)]
+    lowered = text.lower()
+    genres = [g for g, patterns in _GENRE_PATTERNS.items() if any(p.search(lowered) for p in patterns)]
     if news_type == "anime":
         genres = [g for g in genres if g not in NOT_FOR_ANIME]
     else:
