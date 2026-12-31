@@ -188,11 +188,24 @@ def work_id_for(key: str) -> str:
     return "wrk_" + _digest(key)[:20]
 
 
-def catalog_url(base: str, media_type: str, catalog_id: str, skip: int = 0, genre: str | None = None) -> str:
+# Extra option keys a Stremio catalog can slice by (TMDB, Nuvio, Cinemeta, ...).
+_FILTER_KEYS = ("genre", "year", "language")
+
+
+def catalog_url(
+    base: str,
+    media_type: str,
+    catalog_id: str,
+    skip: int = 0,
+    genre: str | None = None,
+    year: str | None = None,
+    language: str | None = None,
+) -> str:
     base = base.rstrip("/")
     extra: list[str] = []
-    if genre:
-        extra.append("genre=" + quote(str(genre), safe=""))
+    for key, value in (("genre", genre), ("year", year), ("language", language)):
+        if value:
+            extra.append(f"{key}=" + quote(str(value), safe=""))
     if skip:
         extra.append(f"skip={int(skip)}")
     if extra:
@@ -203,21 +216,25 @@ def catalog_url(base: str, media_type: str, catalog_id: str, skip: int = 0, genr
 _CATALOG_PATH_RE = re.compile(r"^(.*)/catalog/([^/]+)/([^/?]+?)(?:/([^/?]+))?\.json$")
 
 
-def parse_catalog_url(url: str) -> tuple[str, str, str, int, str | None] | None:
-    """Split a catalog URL into (base, media_type, catalog_id, skip, genre)."""
+def parse_catalog_url(url: str) -> tuple[str, str, str, int, str | None, dict[str, str]] | None:
+    """Split a catalog URL into (base, media_type, catalog_id, skip, genre, options)."""
     match = _CATALOG_PATH_RE.match(url or "")
     if not match:
         return None
     base, media_type, catalog_id, extra = match.group(1), match.group(2), match.group(3), match.group(4) or ""
     skip = 0
     genre: str | None = None
+    options: dict[str, str] = {}
     for part in extra.split("&"):
         key, _, value = part.partition("=")
         if key == "skip" and value.isdigit():
             skip = int(value)
-        elif key == "genre" and value:
-            genre = unquote(value)
-    return base, media_type, catalog_id, skip, genre
+        elif key in _FILTER_KEYS and value:
+            decoded = unquote(value)
+            options[key] = decoded
+            if key == "genre":
+                genre = decoded
+    return base, media_type, catalog_id, skip, genre, options
 
 
 # Catalog ids/names with these words are adult or channel feeds and never cached.
@@ -374,7 +391,8 @@ class UnifiedCatalog:
                 for entry in entries:
                     if not isinstance(entry, dict):
                         continue
-                    if str(entry.get("name") or "") != "genre" or entry.get("isRequired"):
+                    key = str(entry.get("name") or "")
+                    if key not in _FILTER_KEYS or entry.get("isRequired"):
                         continue
                     options = entry.get("options") or []
                     if not isinstance(options, list):
@@ -383,7 +401,10 @@ class UnifiedCatalog:
                         label = str(option or "").strip()
                         if not label:
                             continue
-                        vurl = catalog_url(base, media_type, catalog_id, genre=label)
+                        if key == "genre" and _skip_catalog(catalog_id, label):
+                            skipped += 1
+                            continue
+                        vurl = catalog_url(base, media_type, catalog_id, **{key: label})
                         vid = "cat_" + _digest(vurl)[:20]
                         if self._scalar("SELECT 1 FROM cache_tasks WHERE id = ?", (vid,)) and not force:
                             skipped += 1
@@ -831,7 +852,7 @@ class UnifiedCatalog:
                 metas = []
             parsed = parse_catalog_url(task["url"])
             skip = parsed[3] if parsed else 0
-            genre = parsed[4] if parsed else None
+            has_filter = bool(parsed[5]) if parsed else False
             queued_meta = 0
             stats = {"new": 0}
             for meta in metas:
@@ -840,7 +861,7 @@ class UnifiedCatalog:
                 self._upsert_work(meta, task, stats=stats)
                 if (
                     skip == 0
-                    and not genre
+                    and not has_filter
                     and queued_meta < meta_budget
                     and normalize_media_type(str(meta.get("type") or "")) in ("series", "anime")
                 ):
@@ -891,8 +912,8 @@ class UnifiedCatalog:
         parsed = parse_catalog_url(task["url"])
         if not parsed:
             return False
-        base, media_type, catalog_id, _, genre = parsed
-        url = catalog_url(base, media_type, catalog_id, skip, genre)
+        base, media_type, catalog_id, _, _, options = parsed
+        url = catalog_url(base, media_type, catalog_id, skip=skip, **options)
         task_id = "cat_" + _digest(url)[:20]
         if self._scalar("SELECT 1 FROM cache_tasks WHERE id = ?", (task_id,)):
             return False
