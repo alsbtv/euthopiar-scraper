@@ -20,6 +20,7 @@ import hashlib
 import json
 import re
 from typing import Any, Iterable
+from urllib.parse import quote, unquote
 
 from .config import Settings
 from .db import Database, now_iso
@@ -187,11 +188,57 @@ def work_id_for(key: str) -> str:
     return "wrk_" + _digest(key)[:20]
 
 
-def catalog_url(base: str, media_type: str, catalog_id: str, skip: int = 0) -> str:
+def catalog_url(base: str, media_type: str, catalog_id: str, skip: int = 0, genre: str | None = None) -> str:
     base = base.rstrip("/")
+    extra: list[str] = []
+    if genre:
+        extra.append("genre=" + quote(str(genre), safe=""))
     if skip:
-        return f"{base}/catalog/{media_type}/{catalog_id}/skip={int(skip)}.json"
+        extra.append(f"skip={int(skip)}")
+    if extra:
+        return f"{base}/catalog/{media_type}/{catalog_id}/{'&'.join(extra)}.json"
     return f"{base}/catalog/{media_type}/{catalog_id}.json"
+
+
+_CATALOG_PATH_RE = re.compile(r"^(.*)/catalog/([^/]+)/([^/?]+?)(?:/([^/?]+))?\.json$")
+
+
+def parse_catalog_url(url: str) -> tuple[str, str, str, int, str | None] | None:
+    """Split a catalog URL into (base, media_type, catalog_id, skip, genre)."""
+    match = _CATALOG_PATH_RE.match(url or "")
+    if not match:
+        return None
+    base, media_type, catalog_id, extra = match.group(1), match.group(2), match.group(3), match.group(4) or ""
+    skip = 0
+    genre: str | None = None
+    for part in extra.split("&"):
+        key, _, value = part.partition("=")
+        if key == "skip" and value.isdigit():
+            skip = int(value)
+        elif key == "genre" and value:
+            genre = unquote(value)
+    return base, media_type, catalog_id, skip, genre
+
+
+# Catalog ids/names with these words are adult or channel feeds and never cached.
+_SKIP_CATALOG_WORDS = (
+    "porn",
+    "hentai",
+    "xxx",
+    "adult",
+    "nsfw",
+    "erotic",
+    "onlyfans",
+    "brazzers",
+    "rule34",
+    "jable",
+    "javhd",
+)
+
+
+def _skip_catalog(catalog_id: str, name: str) -> bool:
+    text = f"{catalog_id} {name}".lower()
+    return any(word in text for word in _SKIP_CATALOG_WORDS)
 
 
 def meta_url(base: str, media_type: str, meta_id: str) -> str:
@@ -267,7 +314,7 @@ class UnifiedCatalog:
             self.db._conn.commit()
 
     # ------------------------------------------------------------- seed queue
-    def seed_tasks(self, force: bool = False, max_catalogs_per_addon: int = 40) -> dict[str, Any]:
+    def seed_tasks(self, force: bool = False, max_catalogs_per_addon: int = 120) -> dict[str, Any]:
         """Queue every catalog exposed by every indexed addon."""
         items = self._rows(
             "SELECT id, addon_id, name, kind, repo_url, catalogs, types FROM items "
@@ -296,6 +343,9 @@ class UnifiedCatalog:
                 if media_type in EXCLUDED_MEDIA_TYPES:
                     skipped += 1
                     continue
+                if _skip_catalog(catalog_id, str(catalog.get("name") or "")):
+                    skipped += 1
+                    continue
                 extra = catalog.get("extra") or []
                 needs_search = any(
                     isinstance(entry, dict) and str(entry.get("name") or "") == "search" and entry.get("isRequired")
@@ -318,6 +368,33 @@ class UnifiedCatalog:
                     (task_id, url, item.get("name") or "", item.get("addon_id") or "", media_type, now, now),
                 )
                 created += 1
+                # Optional genre/year/language lists (TMDB, Nuvio, Cinemeta, ...) hold
+                # whole other slices of the same catalog: queue one task per option.
+                entries = extra if isinstance(extra, list) else ([extra] if isinstance(extra, dict) else [])
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    if str(entry.get("name") or "") != "genre" or entry.get("isRequired"):
+                        continue
+                    options = entry.get("options") or []
+                    if not isinstance(options, list):
+                        continue
+                    for option in options[:150]:
+                        label = str(option or "").strip()
+                        if not label:
+                            continue
+                        vurl = catalog_url(base, media_type, catalog_id, genre=label)
+                        vid = "cat_" + _digest(vurl)[:20]
+                        if self._scalar("SELECT 1 FROM cache_tasks WHERE id = ?", (vid,)) and not force:
+                            skipped += 1
+                            continue
+                        self._write(
+                            "INSERT INTO cache_tasks (id, kind, url, source_name, addon_id, media_type, created_at, updated_at) "
+                            "VALUES (?, 'catalog', ?, ?, ?, ?, ?, ?) "
+                            "ON CONFLICT(id) DO UPDATE SET status = 'pending', updated_at = excluded.updated_at",
+                            (vid, vurl, item.get("name") or "", item.get("addon_id") or "", media_type, now, now),
+                        )
+                        created += 1
         self._commit()
         self.db.set_meta("cache_seeded_at", now)
         self.db.set_meta("cache_seed_created", str(created))
@@ -749,8 +826,9 @@ class UnifiedCatalog:
             metas = payload.get("metas") or []
             if not isinstance(metas, list):
                 metas = []
-            skip_match = re.search(r"/skip=(\d+)\.json$", task["url"])
-            skip = int(skip_match.group(1)) if skip_match else 0
+            parsed = parse_catalog_url(task["url"])
+            skip = parsed[3] if parsed else 0
+            genre = parsed[4] if parsed else None
             queued_meta = 0
             stats = {"new": 0}
             for meta in metas:
@@ -759,6 +837,7 @@ class UnifiedCatalog:
                 self._upsert_work(meta, task, stats=stats)
                 if (
                     skip == 0
+                    and not genre
                     and queued_meta < meta_budget
                     and normalize_media_type(str(meta.get("type") or "")) in ("series", "anime")
                 ):
@@ -806,11 +885,11 @@ class UnifiedCatalog:
         return 1
 
     def _queue_catalog_page(self, task: dict[str, Any], skip: int) -> bool:
-        match = re.match(r"^(.*)/catalog/([^/]+)/([^/]+?)(?:/skip=\d+)?\.json$", task["url"])
-        if not match:
+        parsed = parse_catalog_url(task["url"])
+        if not parsed:
             return False
-        base, media_type, catalog_id = match.group(1), match.group(2), match.group(3)
-        url = catalog_url(base, media_type, catalog_id, skip)
+        base, media_type, catalog_id, _, genre = parsed
+        url = catalog_url(base, media_type, catalog_id, skip, genre)
         task_id = "cat_" + _digest(url)[:20]
         if self._scalar("SELECT 1 FROM cache_tasks WHERE id = ?", (task_id,)):
             return False
