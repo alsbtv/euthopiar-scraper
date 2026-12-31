@@ -326,7 +326,7 @@ class Resolver:
         if media_type in ("movie", "series"):
             base = ["akwam", "anikoto", "animegg"]
         elif media_type == "anime":
-            base = ["anikoto", "animegg", "akwam"]
+            base = ["animegg", "anikoto", "akwam"]
         else:
             base = list(self.providers.keys())
         base = [n for n in base if n in self.providers]
@@ -593,41 +593,36 @@ class Resolver:
             except asyncio.TimeoutError:
                 return [], {"stage": "provider", "provider": name, "ok": False, "error": f"provider timed out after {int(timeout)}s"}
 
-        collected_results = await asyncio.gather(*(_collect_one(name) for name in provider_order), return_exceptions=True)
-        timed_out: list[str] = []
-        for name, item in zip(provider_order, collected_results):
+        # Run providers in parallel but bound the whole collection phase to a short
+        # global deadline so a slow provider cannot push /resolve past ~10s. Slow
+        # providers are cancelled and recorded as timed out instead of being awaited.
+        PROVIDER_PHASE_DEADLINE = 8.0
+        task_to_name = {asyncio.create_task(_collect_one(name)): name for name in provider_order}
+        done, pending = await asyncio.wait(
+            set(task_to_name.keys()), timeout=PROVIDER_PHASE_DEADLINE, return_when=asyncio.ALL_COMPLETED
+        )
+        results_map: dict[str, Any] = {}
+        for task in done:
+            name = task_to_name[task]
+            try:
+                results_map[name] = task.result()
+            except Exception as exc:  # pragma: no cover - defensive
+                results_map[name] = exc
+        for task in pending:
+            task.cancel()
+            name = task_to_name[task]
+            results_map[name] = ([], {"stage": "provider", "provider": name, "ok": False, "error": f"provider timed out after {int(PROVIDER_PHASE_DEADLINE)}s"})
+        for name in provider_order:
+            item = results_map.get(name)
             if isinstance(item, BaseException):
                 attempts.append({"stage": "provider", "provider": name, "ok": False, "error": f"{type(item).__name__}: {str(item)[:200]}"})
                 continue
             candidates, failure = item
             if failure:
                 attempts.append(failure)
-                if "timed out" in str((failure or {}).get("error") or ""):
-                    timed_out.append(name)
                 continue
             collected.append((name, candidates))
             gathered.extend(candidates)
-
-        # One quick retry for providers that timed out, instead of skipping them.
-        # Run retries in parallel but stay within the overall time budget.
-        if timed_out:
-            remaining = RESOLVE_WAIT_TIMEOUT - (time.monotonic() - started_at)
-            if remaining >= 4.0:
-                retry_names = [n for n in timed_out if n in provider_order]
-                retry_results = await asyncio.gather(
-                    *(_collect_one(n, timeout=min(_provider_timeout(n), remaining)) for n in retry_names),
-                    return_exceptions=True,
-                )
-                for name, item in zip(retry_names, retry_results):
-                    if isinstance(item, BaseException):
-                        attempts.append({"stage": "provider", "provider": name, "ok": False, "error": f"{type(item).__name__}: {str(item)[:200]}"})
-                        continue
-                    candidates, failure = item
-                    if failure:
-                        attempts.append(failure)
-                        continue
-                    collected.append((name, candidates))
-                    gathered.extend(candidates)
 
         if not gathered:
             reasons = [str((a or {}).get("error") or "") for a in attempts]
