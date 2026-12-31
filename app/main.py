@@ -21,6 +21,7 @@ from .config import Settings
 from .db import Database, now_iso
 from .fetch import Fetcher
 from .images import ImageSigner
+from .vision import ImageSearch
 from .jobs import JobManager
 from .localize import has_arabic
 from .metadata import MetadataService
@@ -85,6 +86,7 @@ def create_app(
     resolver = resolver or Resolver(providers=providers, db=db, ttl=settings.resolver_ttl)
     assistant = assistant or AssistantService(settings, db=db, providers=providers, metadata=metadata)
     browser = BrowserService(settings)
+    image_search_service = ImageSearch()
     schedule_service = schedule_service or ScheduleService(settings, providers=providers)
     jobs = JobManager(db, scanner, settings, providers=providers, turso=turso)
     catalog = catalog or UnifiedCatalog(db, fetcher, settings)
@@ -879,6 +881,62 @@ def create_app(
             except Exception:
                 pass
         return result
+
+    @app.post("/search/image")
+    async def image_search(
+        payload: dict[str, Any],
+        limit: int = Query(default=12, ge=1, le=50),
+    ) -> dict[str, Any]:
+        raw = str(payload.get("image") or payload.get("image_url") or payload.get("url") or "").strip()
+        if not raw:
+            raise HTTPException(status_code=422, detail="provide 'image' as an http(s) URL, a data URL or base64")
+        _wake_catalog()
+        found = await image_search_service.recognize(raw)
+        matches = found.get("matches") or []
+        if not found.get("ok") or not matches:
+            return {
+                "ok": False,
+                "provider": found.get("provider") or "trace.moe",
+                "error": found.get("error") or "no match found",
+                "query": "",
+                "matches": [],
+                "results": [],
+            }
+        best = matches[0]
+        seen: set[str] = set()
+        rows: list[dict[str, Any]] = []
+        for title in best.get("titles") or [best.get("title")]:
+            if not title:
+                continue
+            try:
+                page = catalog.list_works(q=title, limit=limit, offset=0)
+            except Exception:
+                continue
+            for row in page.get("works") or []:
+                wid = str(row.get("work_id") or "")
+                if wid and wid in seen:
+                    continue
+                if wid:
+                    seen.add(wid)
+                row.setdefault("title_ar", "")
+                row["type"] = str(row.get("media_type") or "anime").strip().lower()
+                row.setdefault("id", wid)
+                row.setdefault("source", "cache")
+                row.setdefault("source_name", "الكاتالوج الموحد")
+                row.setdefault("poster", row.get("poster") or None)
+                rows.append(row)
+            if rows:
+                break
+        return {
+            "ok": True,
+            "provider": found.get("provider") or "trace.moe",
+            "query": best.get("title") or "",
+            "similarity": best.get("similarity"),
+            "episode": best.get("episode"),
+            "matches": matches,
+            "results": rows[:limit],
+            "results_total": len(rows[:limit]),
+        }
 
     @app.get("/schedule", response_model=ScheduleResponse)
     async def schedule(
