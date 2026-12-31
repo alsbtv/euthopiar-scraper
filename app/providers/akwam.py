@@ -249,10 +249,12 @@ class AkwamProvider(BaseProvider):
         for href in re.findall(r'href="(https://akwam\.ss/download/[^"]+)"', text):
             if href not in extras:
                 extras.append(href)
-        for url in extras[:4]:
+        for url in extras[:2]:
             try:
-                extra_text, extra_final = await self._get(url, headers={"Referer": base})
-            except ProviderError:
+                extra_text, extra_final = await asyncio.wait_for(
+                    self._get(url, headers={"Referer": base}), timeout=8.0
+                )
+            except (ProviderError, asyncio.TimeoutError):
                 continue
             pages.append((extra_final or url, extra_text))
         return pages

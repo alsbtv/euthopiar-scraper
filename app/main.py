@@ -747,9 +747,11 @@ def create_app(
 
     @app.get("/subtitles", response_model=SubtitlesResponse)
     async def subtitles(
+        request: Request,
         source: str | None = Query(default=None, description="anikoto | animegg | akwam"),
         url: str | None = Query(default=None, description="Episode reference"),
         title: str | None = Query(default=None),
+        media_type: str | None = Query(default=None, alias="media_type"),
         season: int | None = Query(default=None),
         episode: float | None = Query(default=None),
     ) -> dict[str, Any]:
@@ -759,13 +761,43 @@ def create_app(
         unknown = [n for n in names if n not in providers]
         if unknown:
             raise HTTPException(status_code=404, detail=f"unknown source: {unknown[0]}")
-        target = {"url": url, "title": title, "season": season, "episode": episode}
+
+        # Normalize foreign / non-http references (tt:, tmdb:, wrk_, other providers)
+        # the same way /resolve does, so providers never receive a bad URL.
+        raw_url = (url or "").strip()
+        norm_url = raw_url
+        if raw_url and not raw_url.startswith(("http://", "https://")):
+            if ":" in raw_url:
+                owner = raw_url.split(":", 1)[0].strip().lower()
+                if owner not in providers:
+                    norm_url = None
+            else:
+                norm_url = raw_url
+        target = {"url": norm_url, "title": title, "season": season, "episode": episode,
+                  "type": media_type, "media_type": media_type}
+
+        # Cache on work + season + episode (like /resolve).
+        db = getattr(request.app.state, "db", None)
+        cache_key = "subs:" + "|".join(
+            str(x) for x in (title or norm_url or raw_url or "", season, episode, ",".join(sorted(names)))
+        )
+        now = time.time()
+        if db is not None:
+            try:
+                cached = db.get_resolver_cache(cache_key, now)
+            except Exception:
+                cached = None
+            if cached and isinstance(cached.get("tracks"), list):
+                cached["cached"] = True
+                cached.pop("expires_at", None)
+                return cached
+
         by_source: dict[str, list[dict[str, Any]]] = {}
         errors: dict[str, str] = {}
 
         async def _run(name: str) -> None:
             try:
-                tracks = await asyncio.wait_for(providers[name].subtitles(target), timeout=60.0)
+                tracks = await asyncio.wait_for(providers[name].subtitles(target), timeout=20.0)
                 by_source[name] = [dict(t, source=t.get("source") or name) for t in (tracks or [])]
             except Exception as exc:
                 by_source[name] = []
@@ -778,7 +810,13 @@ def create_app(
             note = "no external subtitle tracks exposed by these sources"
         if errors:
             note = (note + "; " if note else "") + "errors: " + ", ".join(f"{k}: {v}" for k, v in errors.items())
-        return {"tracks": tracks, "by_source": by_source, "note": note}
+        result = {"tracks": tracks, "by_source": by_source, "note": note, "cached": False}
+        if db is not None:
+            try:
+                db.put_resolver_cache(cache_key, result, now + 600.0)
+            except Exception:
+                pass
+        return result
 
     @app.get("/schedule", response_model=ScheduleResponse)
     async def schedule(

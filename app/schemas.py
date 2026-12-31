@@ -235,6 +235,7 @@ class SubtitlesResponse(BaseModel):
     tracks: list[SubtitleTrack] = Field(default_factory=list)
     by_source: dict[str, list[SubtitleTrack]] = Field(default_factory=dict)
     note: str = ""
+    cached: bool = False
 
 
 # -------------------------------------------------------------------- schedule

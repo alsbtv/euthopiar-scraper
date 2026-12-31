@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import json
 import re
 from typing import Any
@@ -212,18 +214,20 @@ class AnimeGGProvider(BaseProvider):
         base, text = pages[0]
         tree = LexborHTMLParser(text)
         extras: list[str] = []
-        for iframe in tree.css("iframe")[:4]:
+        for iframe in tree.css("iframe")[:2]:
             src = (iframe.attributes.get("src") or "").strip()
             if src:
                 extras.append(urljoin(base, src))
         # AnimeGG exposes a download page per embed id (e.g. /download/25881/).
         download_ids = set(re.findall(r"/embed/(\d+)", base + " " + text))
-        for embed_id in list(download_ids)[:2]:
+        for embed_id in list(download_ids)[:1]:
             extras.append(f"{self.base_url}/download/{embed_id}/")
         for url in extras:
             try:
-                extra_text, extra_final = await self._get(url, headers={"Referer": base})
-            except ProviderError:
+                extra_text, extra_final = await asyncio.wait_for(
+                    self._get(url, headers={"Referer": base}), timeout=8.0
+                )
+            except (ProviderError, asyncio.TimeoutError):
                 continue
             pages.append((extra_final or url, extra_text))
         return pages

@@ -169,12 +169,23 @@ class BaseProvider:
     async def resolve(self, target: dict[str, Any]) -> list[dict[str, Any]]:
         """Resolve provider links from an episode URL or from title/season/episode."""
         url = (target.get("url") or "").strip()
-        if url and ":" in url and not url.startswith(("http://", "https://")):
-            owner = url.split(":", 1)[0].strip().lower()
-            if owner != self.key:
-                raise ProviderError(f"{self.key}: episode reference belongs to another source ({owner})")
+        if url and not url.startswith(("http://", "https://")):
+            if url.startswith(f"{self.key}:"):
+                url = self.strip_id(url)
+            elif ":" in url:
+                owner = url.split(":", 1)[0].strip().lower()
+                if owner != self.key:
+                    # Foreign / non-http reference: ignore it when a title is
+                    # available so we can resolve by title instead of crashing.
+                    if (target.get("title") or "").strip():
+                        url = ""
+                    else:
+                        raise ProviderError(f"{self.key}: episode reference belongs to another source ({owner})")
+            else:
+                url = self.strip_id(url)
         if url:
-            url = self.strip_id(url)
+            if not url.startswith(("http://", "https://")):
+                url = self.abs(url)
             return await self.links(url)
 
         title = (target.get("title") or "").strip()
@@ -320,6 +331,19 @@ class BaseProvider:
     async def _subtitle_pages(self, target: dict[str, Any]) -> list[tuple[str, str]]:
         """Return (base_url, html) pages to scan for subtitle links."""
         url = (target.get("url") or "").strip()
+        season = target.get("season")
+        episode = target.get("episode")
+        # Foreign / non-http references (tt:, tmdb:, wrk_, other providers) are
+        # not usable as URLs; resolve them by title instead of building a bad URL.
+        if url and not url.startswith(("http://", "https://")):
+            if url.startswith(f"{self.key}:"):
+                url = self.strip_id(url)
+            elif ":" in url:
+                owner = url.split(":", 1)[0].strip().lower()
+                if owner != self.key:
+                    url = ""
+            else:
+                url = self.strip_id(url)
         if not url:
             title = (target.get("title") or "").strip()
             if not title:
@@ -331,8 +355,17 @@ class BaseProvider:
             episodes = await self.episodes(ref)
             if not episodes:
                 return []
-            url = episodes[0]["url"]
-        url = self.strip_id(url)
+            chosen = None
+            if episode is not None:
+                for ep in episodes:
+                    if ep.get("number") is not None and abs(float(ep["number"]) - float(episode)) < 1e-6:
+                        if season is None or season_key(season) == season_key(ep.get("season")):
+                            chosen = ep
+                            break
+            if chosen is None:
+                chosen = episodes[0]
+            url = chosen.get("url") or episodes[0]["url"]
+            url = self.strip_id(url) if isinstance(url, str) and url.startswith(f"{self.key}:") else url
         if not url.startswith("http"):
             url = self.abs(url)
         text, final = await self._get(url)
