@@ -618,12 +618,12 @@ class Resolver:
 
         def _provider_timeout(name: str) -> float:
             if name == "akwam":
-                return 10.0
+                return 15.0
             if name == "anikoto":
-                return 8.0
+                return 12.0
             if name == "animegg":
-                return 10.0
-            return 6.0
+                return 15.0
+            return 8.0
 
         async def _collect_one(name: str, timeout: float | None = None):
             timeout = _provider_timeout(name) if timeout is None else timeout
@@ -635,7 +635,7 @@ class Resolver:
         # Run providers in parallel but bound the whole collection phase to a short
         # global deadline so a slow provider cannot push /resolve past ~10s. Slow
         # providers are cancelled and recorded as timed out instead of being awaited.
-        PROVIDER_PHASE_DEADLINE = 8.0
+        PROVIDER_PHASE_DEADLINE = 9.5
         task_to_name = {asyncio.create_task(_collect_one(name)): name for name in provider_order}
         done, pending = await asyncio.wait(
             set(task_to_name.keys()), timeout=PROVIDER_PHASE_DEADLINE, return_when=asyncio.ALL_COMPLETED

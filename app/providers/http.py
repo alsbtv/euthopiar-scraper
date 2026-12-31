@@ -44,7 +44,7 @@ def looks_blocked(status: int, text: str) -> bool:
 class HttpClient:
     """Synchronous curl_cffi client with Chrome impersonation."""
 
-    def __init__(self, timeout: float = 8.0, impersonate: str = "chrome", proxy: str | None = None):
+    def __init__(self, timeout: float = 15.0, impersonate: str = "chrome", proxy: str | None = None):
         self.timeout = timeout
         self.impersonate = impersonate
         self.proxy = proxy
