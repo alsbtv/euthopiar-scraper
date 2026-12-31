@@ -49,9 +49,9 @@ WEBVIEW_TYPES = ("embed", "youtube")
 
 # Hard upper bound on how long a /resolve request may hold the caller.
 try:
-    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "18.0"))
+    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "25.0"))
 except ValueError:
-    RESOLVE_WAIT_TIMEOUT = 9.5
+    RESOLVE_WAIT_TIMEOUT = 25.0
 
 _YOUTUBE_HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 _EMBED_MARKERS = ("/embed", "/player", "player.", "stream.", "megaplay", "vidsrc", "iframe", "/e/", "vidtube", "vidstream")
@@ -263,7 +263,9 @@ def build_cache_key(request: dict[str, Any]) -> str:
         owner = url.split(":", 1)[0].strip().lower()
     # Foreign episode references (e.g. tmdb:...) are resolved by title, so they
     # must not create a separate cache entry from the same title + season + episode.
-    if owner is not None and owner not in ("anikoto", "animegg", "akwam"):
+    # Only collapse the url when a title is present; otherwise keep the url so
+    # two title-less requests cannot share a cache entry (and mix results).
+    if owner is not None and owner not in ("anikoto", "animegg", "akwam") and title:
         url = ""
     title = (request.get("title") or "").strip()
     if not title and url:
@@ -401,7 +403,8 @@ class Resolver:
         # Resolve foreign (tmdb:...) references to a local title/season/episode.
         url = str(request.get("url") or "").strip()
         # Resolve internal catalog work ids (wrk_...) and bare ids to a title.
-        if url and not url.lower().startswith(("http://", "https://")) and not url.lower().startswith("tmdb:"):
+        # Foreign refs (tmdb:, tt...) are handled separately below.
+        if url and not url.lower().startswith(("http://", "https://")) and not url.lower().startswith(("tmdb:",)) and not _re.match(r"^tt\d+", url, _re.IGNORECASE):
             owner = url.split(":", 1)[0].strip().lower() if ":" in url else ""
             if owner not in (self.providers or {}):
                 work = None
@@ -432,14 +435,37 @@ class Resolver:
                     request["url"] = ""
                     url = ""
                 else:
-                    error = "unknown work id"
-                    result = {"ok": False, "error": error, "reason": error, "attempts": [], "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
-                    if self.db is not None:
-                        try:
-                            self.db.add_resolve_log(request, [], False, error=error)
-                        except Exception:
-                            pass
-                    return result
+                    # Unknown internal work id: only fall back to a provided title
+                    # for non-wrk ids. A wrk_ id that is missing from the catalog
+                    # must never reuse another work's cached sources.
+                    if str(url).lower().startswith("wrk_") or not (request.get("title") or "").strip():
+                        error = "unknown work id"
+                        result = {"ok": False, "error": error, "reason": error, "attempts": [], "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
+                        if self.db is not None:
+                            try:
+                                self.db.add_resolve_log(request, [], False, error=error)
+                            except Exception:
+                                pass
+                        return result
+                    # Title provided for a bare/unknown id: resolve by title.
+                    request["url"] = ""
+                    url = ""
+        # Handle tt<id>:<season>:<episode> refs (IMDB-style) like tmdb refs.
+        if _re.match(r"^tt\d+", url, _re.IGNORECASE):
+            parts = url.split(":")
+            if len(parts) > 1 and request.get("season") is None:
+                try:
+                    request["season"] = int(parts[1])
+                except (TypeError, ValueError):
+                    pass
+            if len(parts) > 2 and request.get("episode") is None:
+                try:
+                    request["episode"] = float(parts[2])
+                except (TypeError, ValueError):
+                    pass
+            # Use a provided title if present; otherwise leave resolution to title.
+            request["url"] = ""
+            url = ""
         if url.lower().startswith("tmdb:"):
             parts = url.split(":")
             tmdb_id = parts[1].strip() if len(parts) > 1 else ""
@@ -500,6 +526,18 @@ class Resolver:
                 cached.setdefault("ssl_ok", _ssl_ok(str(cached.get("url") or "")))
                 cached.setdefault("alternative", None)
                 cached["elapsed_ms"] = int((time.monotonic() - started_at) * 1000)
+                # Refresh the cache in the background when a cached (preferably
+                # successful) entry is reused, so the next caller gets fresher data
+                # without paying the resolution cost now.
+                if cached.get("ok"):
+                    try:
+                        task = asyncio.create_task(
+                            self._resolve_full(dict(request), cache_key, time.monotonic())
+                        )
+                        self._background_tasks[cache_key] = task
+                        task.add_done_callback(lambda t, k=cache_key: self._background_tasks.pop(k, None))
+                    except Exception:
+                        pass
                 return cached
 
         # Run the full resolution inline, bounded by RESOLVE_WAIT_TIMEOUT. Providers
@@ -543,7 +581,9 @@ class Resolver:
             if name == "akwam":
                 return 15.0
             if name == "anikoto":
-                return 5.0
+                return 12.0
+            if name == "animegg":
+                return 15.0
             return 8.0
 
         async def _collect_one(name: str, timeout: float | None = None):
@@ -554,7 +594,7 @@ class Resolver:
                 return [], {"stage": "provider", "provider": name, "ok": False, "error": f"provider timed out after {int(timeout)}s"}
 
         collected_results = await asyncio.gather(*(_collect_one(name) for name in provider_order), return_exceptions=True)
-        animegg_timed_out = False
+        timed_out: list[str] = []
         for name, item in zip(provider_order, collected_results):
             if isinstance(item, BaseException):
                 attempts.append({"stage": "provider", "provider": name, "ok": False, "error": f"{type(item).__name__}: {str(item)[:200]}"})
@@ -562,14 +602,32 @@ class Resolver:
             candidates, failure = item
             if failure:
                 attempts.append(failure)
-                if name == "animegg" and "timed out" in str((failure or {}).get("error") or ""):
-                    animegg_timed_out = True
+                if "timed out" in str((failure or {}).get("error") or ""):
+                    timed_out.append(name)
                 continue
             collected.append((name, candidates))
             gathered.extend(candidates)
 
-        # Skip the animegg retry: it made cold resolves outlast the client timeout
-        # on slow hosts without improving results.
+        # One quick retry for providers that timed out, instead of skipping them.
+        # Run retries in parallel but stay within the overall time budget.
+        if timed_out:
+            remaining = RESOLVE_WAIT_TIMEOUT - (time.monotonic() - started_at)
+            if remaining >= 4.0:
+                retry_names = [n for n in timed_out if n in provider_order]
+                retry_results = await asyncio.gather(
+                    *(_collect_one(n, timeout=min(_provider_timeout(n), remaining)) for n in retry_names),
+                    return_exceptions=True,
+                )
+                for name, item in zip(retry_names, retry_results):
+                    if isinstance(item, BaseException):
+                        attempts.append({"stage": "provider", "provider": name, "ok": False, "error": f"{type(item).__name__}: {str(item)[:200]}"})
+                        continue
+                    candidates, failure = item
+                    if failure:
+                        attempts.append(failure)
+                        continue
+                    collected.append((name, candidates))
+                    gathered.extend(candidates)
 
         if not gathered:
             reasons = [str((a or {}).get("error") or "") for a in attempts]
