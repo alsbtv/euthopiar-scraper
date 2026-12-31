@@ -21,6 +21,7 @@ from .config import Settings
 from .db import Database, now_iso
 from .fetch import Fetcher
 from .images import ImageSigner
+from .news import NewsService
 from .vision import ImageSearch
 from .jobs import JobManager
 from .localize import has_arabic
@@ -87,6 +88,7 @@ def create_app(
     assistant = assistant or AssistantService(settings, db=db, providers=providers, metadata=metadata)
     browser = BrowserService(settings)
     image_search_service = ImageSearch()
+    news_service = NewsService(translate_service)
     schedule_service = schedule_service or ScheduleService(settings, providers=providers)
     jobs = JobManager(db, scanner, settings, providers=providers, turso=turso)
     catalog = catalog or UnifiedCatalog(db, fetcher, settings)
@@ -937,6 +939,15 @@ def create_app(
             "results": rows[:limit],
             "results_total": len(rows[:limit]),
         }
+
+    @app.get("/news")
+    async def news(
+        category: str = Query(default="all", max_length=24),
+        limit: int = Query(default=40, ge=1, le=120),
+        refresh: bool = Query(default=False),
+        translate: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        return await news_service.get(category=category, limit=limit, refresh=refresh, translate=translate)
 
     @app.get("/schedule", response_model=ScheduleResponse)
     async def schedule(
