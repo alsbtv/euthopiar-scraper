@@ -7,7 +7,7 @@ services:
     repo: https://github.com/alsbtv/euthopiar-scraper
     branch: main
     autoDeploy: yes
-    buildCommand: pip install -r requirements.txt
+    buildCommand: pip install -r requirements.txt && mkdir -p bin && curl -sL -o /tmp/obscura.tar.gz https://github.com/h4ckf0r0day/obscura/releases/download/v0.3.0/obscura-x86_64-linux.tar.gz && tar xzf /tmp/obscura.tar.gz -C bin && chmod +x bin/obscura bin/obscura-worker && rm -f /tmp/obscura.tar.gz && ./bin/obscura --version
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
@@ -28,6 +28,10 @@ services:
         value: "1"
       - key: PROVIDERS_ENABLED
         value: "1"
+      - key: OBSCURA_BIN
+        value: "/opt/render/project/src/bin/obscura"
+      - key: OBSCURA_MCP_PORT
+        value: "3099"
       # Optional secrets: add them in the Render dashboard. A missing key only
       # disables its endpoint; it never blocks startup.
       #   ADMIN_API_KEY, DEEPSEEK_API_KEY, TURSO_URL, TURSO_TOKEN,
