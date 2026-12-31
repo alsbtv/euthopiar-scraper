@@ -420,6 +420,10 @@ class UnifiedCatalog:
         row["media_type"] = normalize_media_type(row.get("media_type"))
         if row.get("title"):
             row["title"] = clean_display_title(str(row.get("title")))
+        title_ar = str(row.get("title_ar") or "")
+        if title_ar and (" - (" in title_ar or " - " in title_ar and "(" in title_ar):
+            # Stale Arabic title translated from a source-site row title.
+            row["title_ar"] = ""
         original = _json_list(row.get("genres"))
         arabic = _json_list(row.get("genres_ar"))
         if not arabic and original:

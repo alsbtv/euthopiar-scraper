@@ -623,6 +623,7 @@ def create_app(
             works_rows = works_result.get("works") or []
             for row in works_rows:
                 row.setdefault("title_ar", "")
+                row["type"] = str(row.get("media_type") or "movie").strip().lower()
                 row.setdefault("id", str(row.get("work_id") or ""))
                 row.setdefault("source", "cache")
                 row.setdefault("source_name", "الكاتالوج الموحد")
