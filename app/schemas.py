@@ -270,15 +270,35 @@ class AssistantTurn(BaseModel):
     content: str
 
 
+class AssistantMessage(BaseModel):
+    role: str = Field(pattern="^(user|assistant|tool)$")
+    content: str = ""
+    tool_call_id: str | None = None
+    name: str | None = None
+
+
+class AssistantTool(BaseModel):
+    name: str
+    description: str = ""
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
 class AssistantRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
+    # Backward-compatible shape.
+    message: str | None = Field(default=None, max_length=4000)
     history: list[AssistantTurn] = Field(default_factory=list, max_length=20)
+    # New contract shape.
+    messages: list[AssistantMessage] = Field(default_factory=list)
+    tools: list[AssistantTool] = Field(default_factory=list)
+    context: dict[str, Any] | None = None
+    api_key: str | None = None
 
 
 class AssistantResponse(BaseModel):
-    reply: str
-    model: str
-    provider: str = Field(default="", description="Provider that produced the reply: deepseek | pollinations | pollinations-get | local-index")
+    reply: str = ""
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    model: str = ""
+    provider: str = Field(default="", description="Provider that produced the reply")
     usage: dict[str, Any] = Field(default_factory=dict)
     disabled: bool = False
     fallback_errors: list[str] = Field(default_factory=list)

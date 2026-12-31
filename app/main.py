@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .assistant import AssistantService, ServiceDisabled
+from .browser import BrowserService
 from .cache_snapshot import load_cache
 from .catalog import UnifiedCatalog
 from .config import Settings
@@ -83,6 +84,7 @@ def create_app(
     translate_service = translate_service or TranslateService(settings, db=db)
     resolver = resolver or Resolver(providers=providers, db=db, ttl=settings.resolver_ttl)
     assistant = assistant or AssistantService(settings, db=db, providers=providers, metadata=metadata)
+    browser = BrowserService(settings)
     schedule_service = schedule_service or ScheduleService(settings, providers=providers)
     jobs = JobManager(db, scanner, settings, providers=providers, turso=turso)
     catalog = catalog or UnifiedCatalog(db, fetcher, settings)
@@ -108,6 +110,7 @@ def create_app(
         app.state.metadata = metadata
         app.state.translate = translate_service
         app.state.catalog = catalog
+        app.state.browser = browser
 
         latest = db.get_latest_scan()
         if latest and latest.get("status") == "running":
@@ -827,13 +830,34 @@ def create_app(
 
     @app.post("/assistant/chat", response_model=AssistantResponse)
     async def assistant_chat(payload: AssistantRequest) -> dict[str, Any]:
+        messages = [m.model_dump() for m in payload.messages] if payload.messages else None
+        tools = [t.model_dump() for t in payload.tools] if payload.tools else None
         history = [turn.model_dump() for turn in payload.history]
         try:
-            return await assistant.chat(payload.message, history)
+            return await assistant.chat(
+                message=payload.message,
+                history=history,
+                messages=messages,
+                tools=tools,
+                context=payload.context,
+                api_key=payload.api_key,
+            )
         except ServiceDisabled as exc:
             raise HTTPException(status_code=503, detail=str(exc))
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"assistant error: {str(exc)[:160]}")
+
+    @app.post("/browser/execute")
+    async def browser_execute(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+        settings = request.app.state.settings
+        key = settings.app_shared_key
+        if not key:
+            raise HTTPException(status_code=503, detail="APP_SHARED_KEY is not set")
+        supplied = request.headers.get("x-anima-key") or ""
+        if not supplied or not hmac.compare_digest(supplied, key):
+            raise HTTPException(status_code=401, detail="invalid anima key")
+        ok, result = await request.app.state.browser.execute(payload or {})
+        return {"ok": ok, "result": result}
 
     # ---------------------------------------------------------------- scanning
 

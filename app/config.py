@@ -112,6 +112,24 @@ class Settings:
 
     # Production sources & resolver
     providers_enabled: bool = field(default_factory=lambda: _bool("PROVIDERS_ENABLED", True))
+
+    # Assistant v2 model providers (optional; missing key disables that provider)
+    gemini_api_key: str | None = field(default_factory=lambda: os.getenv("GEMINI_API_KEY") or None)
+    gemini_base_url: str = field(default_factory=lambda: os.getenv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/"))
+    gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-2.0-flash"))
+    groq_api_key: str | None = field(default_factory=lambda: os.getenv("GROQ_API_KEY") or None)
+    groq_base_url: str = field(default_factory=lambda: os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/"))
+    groq_model: str = field(default_factory=lambda: os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"))
+    openrouter_api_key: str | None = field(default_factory=lambda: os.getenv("OPENROUTER_API_KEY") or None)
+    openrouter_base_url: str = field(default_factory=lambda: os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/"))
+    openrouter_model: str = field(default_factory=lambda: os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat"))
+
+    # App shared key (protects /browser/execute)
+    app_shared_key: str | None = field(default_factory=lambda: os.getenv("APP_SHARED_KEY") or None)
+
+    # Obscura browser
+    obscura_bin: str | None = field(default_factory=lambda: os.getenv("OBSCURA_BIN") or None)
+    obscura_mcp_port: int = field(default_factory=lambda: _int("OBSCURA_MCP_PORT", 3099))
     provider_timeout: float = field(default_factory=lambda: _float("PROVIDER_TIMEOUT_SECONDS", 15.0))
     resolver_ttl: int = field(default_factory=lambda: _int("RESOLVER_TTL_SECONDS", 600))
     schedule_ttl: int = field(default_factory=lambda: _int("SCHEDULE_TTL_SECONDS", 3600))
