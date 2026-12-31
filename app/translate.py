@@ -160,6 +160,30 @@ class TranslateService:
             raise RuntimeError("not Arabic")
         return reply
 
+    async def to_english(self, text: str) -> str:
+        """Translate an Arabic search query into English for the catalog index."""
+        original = (text or "").strip()
+        if not original or not has_arabic(original):
+            return original
+        url = f"{MYMEMORY_URL}?q={quote(original, safe='')}&langpair=ar|en"
+
+        def _send() -> str:
+            from curl_cffi import requests
+
+            response = requests.get(url, timeout=8, impersonate="chrome")
+            if response.status_code >= 400:
+                raise RuntimeError(f"HTTP {response.status_code}")
+            payload = response.json()
+            value = str(((payload.get("responseData") or {}).get("translatedText")) or "").strip()
+            if not value or has_arabic(value):
+                raise RuntimeError("not English")
+            return value
+
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(_send), timeout=9)
+        except Exception:
+            return ""
+
     async def translate(self, text: str, target: str = "ar") -> dict[str, Any]:
         original = (text or "").strip()
         target = (target or "ar").lower()[:8]

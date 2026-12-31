@@ -621,6 +621,22 @@ def create_app(
             _search_started = time.monotonic()
             works_result = catalog.list_works(q=q, limit=limit, offset=offset)
             works_rows = works_result.get("works") or []
+            works_total = int(works_result.get("total") or 0)
+            if has_arabic(q) and works_total < 5:
+                # The cache is largely English/Czech; search the English wording too.
+                try:
+                    english = await translate_service.to_english(q)
+                except Exception:
+                    english = ""
+                if english and not has_arabic(english):
+                    extra = catalog.list_works(q=english, limit=limit, offset=offset)
+                    seen_ids = {str(r.get("work_id") or "") for r in works_rows}
+                    added = 0
+                    for row in extra.get("works") or []:
+                        if str(row.get("work_id") or "") not in seen_ids:
+                            works_rows.append(row)
+                            added += 1
+                    works_total += added
             for row in works_rows:
                 row.setdefault("title_ar", "")
                 row["type"] = str(row.get("media_type") or "movie").strip().lower()
@@ -640,7 +656,7 @@ def create_app(
                 "results": works_rows,
                 "results_total": len(works_rows),
                 "providers_status": [],
-                "total": works_result.get("total", 0) + total_idx,
+                "total": works_total + total_idx,
                 "items": index_items,
                 "limit": limit,
                 "offset": offset,
