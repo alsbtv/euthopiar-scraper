@@ -469,7 +469,10 @@ def create_app(
 
         async def _run_export() -> None:
             tmp_path = settings.cache_snapshot_path.with_suffix(".export.json.gz")
+            # Pause the crawl while exporting so memory stays low on a small instance.
+            catalog.paused = True
             try:
+                await asyncio.sleep(1.0)
                 exported = await asyncio.to_thread(export_cache, catalog, tmp_path)
                 result: dict[str, Any] = {"export": exported}
                 if upload:
@@ -481,6 +484,7 @@ def create_app(
             except Exception as exc:  # pragma: no cover - defensive
                 db.set_meta("cache_export_status", json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
             finally:
+                catalog.paused = False
                 app.state.cache_export_running = False
 
         asyncio.create_task(_run_export())

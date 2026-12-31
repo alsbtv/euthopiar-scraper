@@ -740,6 +740,9 @@ class UnifiedCatalog:
     async def _worker(self) -> None:
         idle_rounds = 0
         while not self._stop:
+            if getattr(self, "paused", False):
+                await asyncio.sleep(1.0)
+                continue
             try:
                 result = await self.run_batch()
             except asyncio.CancelledError:
