@@ -473,7 +473,9 @@ def create_app(
                 exported = await asyncio.to_thread(export_cache, catalog, tmp_path)
                 result: dict[str, Any] = {"export": exported}
                 if upload:
-                    result["remote"] = await asyncio.to_thread(upload_snapshot, tmp_path)
+                    result["remote"] = await asyncio.to_thread(
+                        upload_snapshot, tmp_path, name=settings.cache_snapshot_path.name
+                    )
                 result["finished_at"] = now_iso()
                 db.set_meta("cache_export_status", json.dumps(result))
             except Exception as exc:  # pragma: no cover - defensive

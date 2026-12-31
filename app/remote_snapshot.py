@@ -43,14 +43,14 @@ def download_snapshot(url: str, dest: str | Path) -> dict[str, Any]:
     return {"downloaded": True, "bytes": dest.stat().st_size, "path": str(dest)}
 
 
-def upload_snapshot(path: str | Path, token: str | None = None, repo: str | None = None, tag: str | None = None) -> dict[str, Any]:
+def upload_snapshot(path: str | Path, token: str | None = None, repo: str | None = None, tag: str | None = None, name: str | None = None) -> dict[str, Any]:
     token = (token or os.getenv("GITHUB_TOKEN") or "").strip()
     repo = repo or os.getenv("GITHUB_SNAPSHOT_REPO") or "alsbtv/anima-builds"
     tag = tag or os.getenv("GITHUB_SNAPSHOT_TAG") or "cache-snapshot"
     if not token:
         return {"uploaded": False, "error": "GITHUB_TOKEN is not set"}
     path = Path(path)
-    name = path.name
+    name = name or path.name
     api = f"https://api.github.com/repos/{repo}"
     status, body = _request(f"{api}/releases/tags/{tag}", token)
     release: dict[str, Any] | None = None
