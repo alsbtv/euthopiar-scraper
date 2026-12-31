@@ -424,9 +424,31 @@ class AssistantService:
         for name, kind, key, base, model in candidates:
             try:
                 if kind == "freeai":
+                    system_text = "\n\n".join(
+                        str(m.get("content") or "") for m in llm_messages if m.get("role") == "system"
+                    )
+                    transcript_lines: list[str] = []
+                    for m in llm_messages:
+                        if m.get("role") == "system":
+                            continue
+                        label = {"user": "المستخدم", "assistant": "المساعد", "tool": "نتيجة الأداة"}.get(
+                            str(m.get("role") or ""), "المستخدم"
+                        )
+                        transcript_lines.append(f"{label}: {m.get('content') or ''}")
+                    has_tool = any(m.get("role") == "tool" for m in llm_messages)
+                    if has_tool and transcript_lines:
+                        system_text += (
+                            "\n\nرجعت نتيجة الأداة أعلاه. اعتمد عليها فقط واكتب الرد النهائي نصًا عربيًا "
+                            "عاديًا بدون JSON، واذكر الأعمال بأسمائها من النتيجة."
+                        )
+                    transcript_lines.append("المساعد:")
+                    flat_messages = [
+                        {"role": "system", "content": system_text},
+                        {"role": "user", "content": "\n".join(transcript_lines)},
+                    ]
                     data = await asyncio.wait_for(
                         free_chat(
-                            llm_messages,
+                            flat_messages,
                             proxy=getattr(self.settings, "proxy", None),
                             timeout=25.0,
                             require_arabic=True,
