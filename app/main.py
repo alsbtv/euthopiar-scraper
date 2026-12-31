@@ -622,21 +622,44 @@ def create_app(
             works_result = catalog.list_works(q=q, limit=limit, offset=offset)
             works_rows = works_result.get("works") or []
             works_total = int(works_result.get("total") or 0)
-            if has_arabic(q) and works_total < 5:
-                # The cache is largely English/Czech; search the English wording too.
-                try:
-                    english = await translate_service.to_english(q)
-                except Exception:
-                    english = ""
-                if english and not has_arabic(english):
-                    extra = catalog.list_works(q=english, limit=limit, offset=offset)
-                    seen_ids = {str(r.get("work_id") or "") for r in works_rows}
+            if works_total < 5:
+                seen_ids = {str(r.get("work_id") or "") for r in works_rows}
+
+                def _merge_extra(extra: dict[str, Any]) -> int:
                     added = 0
                     for row in extra.get("works") or []:
-                        if str(row.get("work_id") or "") not in seen_ids:
+                        wid = str(row.get("work_id") or "")
+                        if wid and wid not in seen_ids:
                             works_rows.append(row)
+                            seen_ids.add(wid)
                             added += 1
-                    works_total += added
+                    return added
+
+                # Arabic queries often carry filler words ("أفلام أكشن") the index
+                # never stores, and the catalogue is mostly English/Czech otherwise.
+                original_q = str(q or "")
+                media_hint = None
+                if any(k in original_q for k in ("افلام", "أفلام", "فيلم")):
+                    media_hint = "movie"
+                elif any(k in original_q for k in ("مسلسل",)):
+                    media_hint = "series"
+                elif any(k in original_q for k in ("انمي", "أنمي")):
+                    media_hint = "anime"
+                reduced = original_q
+                for word in ("أفلام", "فيلم", "افلام", "مسلسلات", "مسلسل", "أنمي", "انمي", "أفضل", "افضل", "حلوة", "حلو", "عن", "لي", "شيء", "شي"):
+                    reduced = reduced.replace(word, " ")
+                reduced = " ".join(reduced.split())
+                if reduced and reduced != original_q:
+                    extra = catalog.list_works(q=reduced, media_type=media_hint, limit=limit, offset=offset)
+                    works_total += _merge_extra(extra)
+                if works_total < 5 and has_arabic(original_q):
+                    try:
+                        english = await translate_service.to_english(reduced or original_q)
+                    except Exception:
+                        english = ""
+                    if english and not has_arabic(english):
+                        extra = catalog.list_works(q=english, media_type=media_hint, limit=limit, offset=offset)
+                        works_total += _merge_extra(extra)
             for row in works_rows:
                 row.setdefault("title_ar", "")
                 row["type"] = str(row.get("media_type") or "movie").strip().lower()
