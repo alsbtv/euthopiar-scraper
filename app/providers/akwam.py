@@ -84,8 +84,8 @@ class AkwamProvider(BaseProvider):
         page = 2
         # akwam orders search results by date, so an old show can sit on page 4 or 5.
         # Fetch the next pages in parallel to stay inside the provider timeout.
-        while (not matched or len(seen) < limit) and has_next and page <= 8 and time.monotonic() - started < 6.0:
-            batch = list(range(page, min(page + 6, 9)))
+        while (not matched or len(seen) < limit) and has_next and page <= 4 and time.monotonic() - started < 8.0:
+            batch = list(range(page, min(page + 3, 5)))
             pages = await asyncio.gather(
                 *[self._get(f"{self.base_url}/search?q={quote(query)}&page={p}") for p in batch],
                 return_exceptions=True,
