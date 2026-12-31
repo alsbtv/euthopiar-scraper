@@ -533,6 +533,14 @@ class Resolver:
                     )
                 except asyncio.TimeoutError:
                     content_type, bps, is_video = "", 0.0, False
+            # Render/CDN probes can be blocked even for valid media URLs; trust the
+            # URL extension for known playable types instead of dropping the source.
+            if not is_video and candidate.type in {"hls", "mp4", "dash", "webm"}:
+                low = candidate.url.lower()
+                if any(ext in low for ext in (".m3u8", ".mp4", ".mpd", ".webm", ".ts")):
+                    is_video = True
+                    content_type = content_type or "application/octet-stream"
+                    bps = bps or 0.0
             failure_reason = None
             if is_video and self.validator is not None:
                 try:
