@@ -428,6 +428,27 @@ def create_app(
         target = str(payload.get("to") or payload.get("target") or "ar")
         return await translate_service.translate(value, target=target)
 
+    @app.post("/translate/batch")
+    async def translate_batch(payload: dict[str, Any]) -> dict[str, Any]:
+        raw = payload.get("lines") or payload.get("texts") or payload.get("items") or []
+        if isinstance(raw, str):
+            raw = raw.splitlines()
+        if not isinstance(raw, list):
+            raise HTTPException(status_code=422, detail="provide 'lines' as a list of strings")
+        lines = [str(item or "") for item in raw][:300]
+        target = str(payload.get("to") or payload.get("target") or "ar")
+        try:
+            concurrency = int(payload.get("concurrency") or 6)
+        except (TypeError, ValueError):
+            concurrency = 6
+        items = await translate_service.translate_batch(lines, target=target, concurrency=concurrency)
+        return {
+            "lines": [item["translation"] for item in items],
+            "items": items,
+            "count": len(items),
+            "to": target,
+        }
+
     @app.post("/admin/jobs/cache", dependencies=[Depends(require_admin)])
     async def cache_job(
         seed: bool = Query(default=True),

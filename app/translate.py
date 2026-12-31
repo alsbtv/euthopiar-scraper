@@ -184,6 +184,46 @@ class TranslateService:
         except Exception:
             return ""
 
+    async def translate_batch(
+        self,
+        lines: list[str],
+        target: str = "ar",
+        concurrency: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Translate many short lines (subtitle cues) at once, keeping order."""
+        target = (target or "ar").lower()[:8]
+        results: list[dict[str, Any]] = [
+            {
+                "index": i,
+                "original": (line or ""),
+                "translation": (line or ""),
+                "ok": True,
+                "cached": False,
+                "provider": "pending",
+            }
+            for i, line in enumerate(lines)
+        ]
+        semaphore = asyncio.Semaphore(max(1, int(concurrency)))
+
+        async def run(i: int, line: str) -> None:
+            text = (line or "").strip()
+            if not text:
+                results[i].update({"translation": "", "provider": "empty"})
+                return
+            async with semaphore:
+                out = await self.translate(text, target=target)
+            results[i].update(
+                {
+                    "translation": out.get("translation") or text,
+                    "ok": bool(out.get("ok")),
+                    "cached": bool(out.get("cached")),
+                    "provider": out.get("provider") or "",
+                }
+            )
+
+        await asyncio.gather(*(run(i, line) for i, line in enumerate(lines)))
+        return results
+
     async def translate(self, text: str, target: str = "ar") -> dict[str, Any]:
         original = (text or "").strip()
         target = (target or "ar").lower()[:8]
