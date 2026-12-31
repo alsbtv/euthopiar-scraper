@@ -443,11 +443,35 @@ class UnifiedCatalog:
         return row
 
     def episodes_for(self, work_id: str, limit: int = 500, offset: int = 0) -> list[dict[str, Any]]:
-        return self._rows(
+        rows = self._rows(
             "SELECT season, episode, title, released, source FROM episodes WHERE work_id = ? "
-            "ORDER BY season, episode, source LIMIT ? OFFSET ?",
-            (work_id, int(limit), int(offset)),
+            "ORDER BY season, episode, source",
+            (work_id,),
         )
+        # Several addons report the same episode; keep one row per (season, episode)
+        # and prefer a real title over placeholders such as "Episode 3".
+        best: dict[tuple[int, float], dict[str, Any]] = {}
+        for row in rows:
+            try:
+                key = (int(row.get("season") or 0), float(row.get("episode") or 0))
+            except (TypeError, ValueError):
+                continue
+            current = best.get(key)
+            if current is None:
+                best[key] = row
+                continue
+            title = str(row.get("title") or "").strip()
+            current_title = str(current.get("title") or "").strip()
+            current_generic = (not current_title) or current_title.lower().startswith("episode ")
+            title_generic = (not title) or title.lower().startswith("episode ")
+            if current_generic and not title_generic:
+                best[key] = row
+        episodes = list(best.values())
+        if any(int(e.get("season") or 0) >= 1 for e in episodes):
+            # Season 0 rows are extras from mismatched addons; hide them.
+            episodes = [e for e in episodes if int(e.get("season") or 0) >= 1]
+        episodes.sort(key=lambda e: (int(e.get("season") or 0), float(e.get("episode") or 0)))
+        return episodes[int(offset) : int(offset) + int(limit)]
 
     # ---------------------------------------------------- cleanup/localization
     def normalize_media_types(self) -> dict[str, int]:

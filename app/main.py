@@ -402,13 +402,11 @@ def create_app(
                     resolver.prewarm([warm])
         except Exception:
             pass
+        every_episode = catalog.episodes_for(work_id, limit=5000, offset=0)
         return {
             "work_id": work_id,
-            "episodes": catalog.episodes_for(work_id, limit=limit, offset=offset),
-            "count": catalog._scalar(  # noqa: SLF001 - simple counter
-                "SELECT COUNT(*) FROM episodes WHERE work_id = ?", (work_id,)
-            )
-            or 0,
+            "episodes": every_episode[int(offset) : int(offset) + int(limit)],
+            "count": len(every_episode),
         }
 
     @app.get("/translate")
