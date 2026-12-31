@@ -25,7 +25,7 @@ WEBVIEW_TYPES = ("embed", "youtube")
 
 # Hard upper bound on how long a /resolve request may hold the caller.
 try:
-    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "8.0"))
+    RESOLVE_WAIT_TIMEOUT = float(os.getenv("RESOLVE_WAIT_TIMEOUT_SECONDS", "9.5"))
 except ValueError:
     RESOLVE_WAIT_TIMEOUT = 9.5
 
@@ -477,7 +477,7 @@ class Resolver:
 
         def _provider_timeout(name: str) -> float:
             if name == "akwam":
-                return 6.0
+                return 8.0
             if name == "anikoto":
                 return 3.0
             return 5.0
