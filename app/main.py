@@ -462,12 +462,35 @@ def create_app(
 
     @app.post("/admin/jobs/cache/export", dependencies=[Depends(require_admin)])
     async def cache_export(upload: bool = Query(default=True)) -> dict[str, Any]:
-        tmp_path = settings.cache_snapshot_path.with_suffix(".export.json.gz")
-        exported = await asyncio.to_thread(export_cache, catalog, tmp_path)
-        result: dict[str, Any] = {"export": exported, "status": catalog.status()}
-        if upload:
-            result["remote"] = await asyncio.to_thread(upload_snapshot, tmp_path)
-        return result
+        if getattr(app.state, "cache_export_running", False):
+            return {"started": False, "running": True}
+        app.state.cache_export_running = True
+
+        async def _run_export() -> None:
+            tmp_path = settings.cache_snapshot_path.with_suffix(".export.json.gz")
+            try:
+                exported = await asyncio.to_thread(export_cache, catalog, tmp_path)
+                result: dict[str, Any] = {"export": exported}
+                if upload:
+                    result["remote"] = await asyncio.to_thread(upload_snapshot, tmp_path)
+                result["finished_at"] = now_iso()
+                db.set_meta("cache_export_status", json.dumps(result))
+            except Exception as exc:  # pragma: no cover - defensive
+                db.set_meta("cache_export_status", json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
+            finally:
+                app.state.cache_export_running = False
+
+        asyncio.create_task(_run_export())
+        return {"started": True, "running": True}
+
+    @app.get("/admin/jobs/cache/export", dependencies=[Depends(require_admin)])
+    async def cache_export_status() -> dict[str, Any]:
+        raw = db.get_meta("cache_export_status") or "{}"
+        try:
+            status = json.loads(raw)
+        except (TypeError, ValueError):
+            status = {"raw": raw}
+        return {"running": bool(getattr(app.state, "cache_export_running", False)), "status": status}
 
     @app.post("/admin/jobs/cache", dependencies=[Depends(require_admin)])
     async def cache_job(

@@ -44,7 +44,7 @@ def download_snapshot(url: str, dest: str | Path) -> dict[str, Any]:
 
 
 def upload_snapshot(path: str | Path, token: str | None = None, repo: str | None = None, tag: str | None = None) -> dict[str, Any]:
-    token = token or os.getenv("GITHUB_TOKEN") or ""
+    token = (token or os.getenv("GITHUB_TOKEN") or "").strip()
     repo = repo or os.getenv("GITHUB_SNAPSHOT_REPO") or "alsbtv/anima-builds"
     tag = tag or os.getenv("GITHUB_SNAPSHOT_TAG") or "cache-snapshot"
     if not token:
