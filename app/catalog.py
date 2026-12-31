@@ -755,7 +755,7 @@ class UnifiedCatalog:
                     return
             else:
                 idle_rounds = 0
-                await asyncio.sleep(0.2)
+                await asyncio.sleep(0.02)
 
     async def run_batch(self, batch: int | None = None, meta_budget: int | None = None) -> dict[str, Any]:
         """Process one bounded batch of queued tasks."""
@@ -848,7 +848,7 @@ class UnifiedCatalog:
             next_skip = skip + max(len(metas), 1)
             if (
                 len(metas) >= 10
-                and stats["new"] >= max(3, len(metas) // 5)
+                and stats["new"] >= 1
                 and next_skip <= self.settings.cache_max_skip
             ):
                 self._queue_catalog_page(task, next_skip)
