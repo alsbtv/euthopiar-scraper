@@ -20,6 +20,30 @@ from urllib.parse import quote, urlparse
 
 from .normalize import normalize_title, season_key
 
+import re as _re
+
+
+def _clean_work_title(raw: Any) -> str:
+    """Extract a searchable title from a catalog work title.
+
+    Catalog titles often look like 'Czech Name - (English Title) - CZ - (1994)'.
+    Prefer the first parenthesised ASCII segment; otherwise strip trailing
+    ' - XX - (year)' suffixes.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    for m in _re.finditer(r"\(([^)]+)\)", text):
+        seg = m.group(1).strip()
+        if seg and any(c.isascii() and c.isalpha() for c in seg) and not seg.isdigit():
+            # skip pure-year segments
+            if not _re.fullmatch(r"\d{4}", seg):
+                return seg
+    # fallback: drop trailing ' - ...' suffixes
+    cleaned = _re.sub(r"\s*-\s*[A-Z]{2}\s*-\s*\(\d{4}\)\s*$", "", text)
+    cleaned = _re.sub(r"\s*-\s*\(\d{4}\)\s*$", "", cleaned)
+    return cleaned.strip() or text
+
 LINK_TYPES = ("hls", "mp4", "dash", "webm", "embed", "youtube", "direct")
 WEBVIEW_TYPES = ("embed", "youtube")
 
@@ -376,6 +400,46 @@ class Resolver:
         started_at = time.monotonic()
         # Resolve foreign (tmdb:...) references to a local title/season/episode.
         url = str(request.get("url") or "").strip()
+        # Resolve internal catalog work ids (wrk_...) and bare ids to a title.
+        if url and not url.lower().startswith(("http://", "https://")) and not url.lower().startswith("tmdb:"):
+            owner = url.split(":", 1)[0].strip().lower() if ":" in url else ""
+            if owner not in (self.providers or {}):
+                work = None
+                if self.db is not None and hasattr(self.db, "get_work"):
+                    try:
+                        work = self.db.get_work(url)
+                    except Exception:
+                        work = None
+                if work is None and self.db is not None and hasattr(self.db, "get_work_by_tmdb"):
+                    try:
+                        work = self.db.get_work_by_tmdb(url)
+                    except Exception:
+                        work = None
+                if work is not None:
+                    if not (request.get("title") or "").strip():
+                        cleaned = _clean_work_title(work.get("title"))
+                        if cleaned:
+                            request["title"] = cleaned
+                    mt = str(work.get("media_type") or "").strip().lower()
+                    if mt and not request.get("type") and not request.get("media_type"):
+                        request["type"] = mt
+                        request["media_type"] = mt
+                    if request.get("year") is None and work.get("year"):
+                        try:
+                            request["year"] = int(work.get("year"))
+                        except (TypeError, ValueError):
+                            request["year"] = work.get("year")
+                    request["url"] = ""
+                    url = ""
+                else:
+                    error = "unknown work id"
+                    result = {"ok": False, "error": error, "reason": error, "attempts": [], "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
+                    if self.db is not None:
+                        try:
+                            self.db.add_resolve_log(request, [], False, error=error)
+                        except Exception:
+                            pass
+                    return result
         if url.lower().startswith("tmdb:"):
             parts = url.split(":")
             tmdb_id = parts[1].strip() if len(parts) > 1 else ""
@@ -506,6 +570,23 @@ class Resolver:
 
         # Skip the animegg retry: it made cold resolves outlast the client timeout
         # on slow hosts without improving results.
+
+        if not gathered:
+            reasons = [str((a or {}).get("error") or "") for a in attempts]
+            if reasons and all("no strong title match" in r for r in reasons) and len(reasons) > 0:
+                error = "no match for title"
+            else:
+                # Fall through to the normal empty-probe path so the historical
+                # error wording (and tests) is preserved.
+                error = None
+            if error is not None:
+                result = {"ok": False, "error": error, "reason": error, "attempts": attempts, "sources": [], "cached": False, "retry_after": None, "elapsed_ms": int((time.monotonic() - started_at) * 1000)}
+                if self.db is not None:
+                    try:
+                        self.db.add_resolve_log(request, attempts, False, error=error)
+                    except Exception:
+                        pass
+                return result
 
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
