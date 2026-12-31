@@ -25,7 +25,7 @@ from .config import Settings
 from .db import Database, now_iso
 from .fetch import Fetcher
 from .localize import has_arabic, translate_genres, translate_genres_en
-from .normalize import normalize_title
+from .normalize import clean_display_title, normalize_title
 
 # Types that never appear in the cache responses (/bootstrap, /works, /search).
 # Rows stay in the database so the filter can be lifted later.
@@ -418,6 +418,8 @@ class UnifiedCatalog:
     def _format_work_row(self, row: dict[str, Any]) -> dict[str, Any]:
         """Normalize media type and expose Arabic genres/title fields."""
         row["media_type"] = normalize_media_type(row.get("media_type"))
+        if row.get("title"):
+            row["title"] = clean_display_title(str(row.get("title")))
         original = _json_list(row.get("genres"))
         arabic = _json_list(row.get("genres_ar"))
         if not arabic and original:
@@ -760,7 +762,7 @@ class UnifiedCatalog:
         return 1
 
     def _upsert_work(self, meta: dict[str, Any], task: dict[str, Any], keep_task_source: bool = False) -> str:
-        title = str(meta.get("name") or meta.get("title") or "").strip()
+        title = clean_display_title(str(meta.get("name") or meta.get("title") or "").strip())
         media_type = normalize_media_type(str(meta.get("type") or task.get("media_type") or ""))
         meta_id = str(meta.get("id") or task.get("meta_id") or "").strip()
         if not title or is_junk_title(title):

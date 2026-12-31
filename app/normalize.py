@@ -122,6 +122,32 @@ def parse_season_episode(text: str) -> tuple[int | None, float | None]:
     return season, episode
 
 
+
+_QUALITY_SUFFIX = re.compile(
+    r"\s+-\s+[^-()]*(?:EN|CZ|SK)[^-()]*-\s*\(\d{4}\)\s*$", re.IGNORECASE
+)
+_ALT_TITLE = re.compile(r"^.*?\s+-\s+\(([^()]+)\)\s*(?:-\s*.*)?$")
+
+
+def clean_display_title(title: str) -> str:
+    """Strip source-site suffixes such as " - CZ - (1994)" and use the Latin title.
+
+    Addons often send row titles like
+    "Kmotr - (The Godfather) - CZ - (1972)". The display title becomes
+    "The Godfather"; titles without such suffixes are returned unchanged.
+    """
+    text = (title or "").strip()
+    if not text:
+        return text
+    cleaned = _QUALITY_SUFFIX.sub("", text).strip()
+    match = _ALT_TITLE.match(cleaned)
+    if match:
+        candidate = match.group(1).strip()
+        if len(candidate) >= 2:
+            cleaned = candidate
+    return cleaned.strip(" -")
+
+
 def parse_title(text: str) -> ParsedTitle:
     season, episode = parse_season_episode(text or "")
     clean = _strip_episode_tail(text or "")
