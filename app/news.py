@@ -1,9 +1,8 @@
-"""News aggregation from keyless RSS feeds, translated to Arabic.
+"""News aggregation for anime, films and series only.
 
-Thirty public feeds across anime, films and series, gaming, tech, world,
-sports, business, science and health. Feeds are fetched concurrently and
-cached in memory; titles are translated to Arabic through the shared
-translation cache.
+Public RSS feeds are fetched concurrently, sorted by date, classified by
+type (anime / films / series), genre, and country for films and series.
+Titles are translated to Arabic through the shared translation cache.
 """
 
 from __future__ import annotations
@@ -17,50 +16,121 @@ from datetime import datetime, timezone
 from typing import Any
 
 SOURCES: list[dict[str, Any]] = [
-    {"id": "ann", "name": "Anime News Network", "url": "https://www.animenewsnetwork.com/newsfeed/rss.xml", "categories": ["anime"]},
-    {"id": "animecorner", "name": "Anime Corner", "url": "https://animecorner.me/feed/", "categories": ["anime"]},
-    {"id": "variety", "name": "Variety", "url": "https://variety.com/feed/", "categories": ["movies", "series"]},
-    {"id": "deadline", "name": "Deadline", "url": "https://deadline.com/feed/", "categories": ["movies", "series"]},
-    {"id": "thr", "name": "The Hollywood Reporter", "url": "https://www.hollywoodreporter.com/feed/", "categories": ["movies", "series"]},
-    {"id": "screenrant", "name": "Screen Rant", "url": "https://screenrant.com/feed/", "categories": ["movies", "series"]},
-    {"id": "collider", "name": "Collider", "url": "https://collider.com/feed/", "categories": ["movies", "series"]},
-    {"id": "ign", "name": "IGN", "url": "https://feeds.ign.com/ign/all", "categories": ["gaming", "movies", "series"]},
-    {"id": "gamespot", "name": "GameSpot", "url": "https://www.gamespot.com/feeds/mashup/", "categories": ["gaming"]},
-    {"id": "polygon", "name": "Polygon", "url": "https://www.polygon.com/rss/index.xml", "categories": ["gaming"]},
-    {"id": "eurogamer", "name": "Eurogamer", "url": "https://www.eurogamer.net/feed", "categories": ["gaming"]},
-    {"id": "kotaku", "name": "Kotaku", "url": "https://kotaku.com/rss", "categories": ["gaming"]},
-    {"id": "verge", "name": "The Verge", "url": "https://www.theverge.com/rss/index.xml", "categories": ["tech"]},
-    {"id": "techcrunch", "name": "TechCrunch", "url": "https://techcrunch.com/feed/", "categories": ["tech", "business"]},
-    {"id": "ars", "name": "Ars Technica", "url": "https://feeds.arstechnica.com/arstechnica/index", "categories": ["tech", "science"]},
-    {"id": "engadget", "name": "Engadget", "url": "https://www.engadget.com/rss.xml", "categories": ["tech"]},
-    {"id": "wired", "name": "Wired", "url": "https://www.wired.com/feed/rss", "categories": ["tech"]},
-    {"id": "bbctech", "name": "BBC Technology", "url": "https://feeds.bbci.co.uk/news/technology/rss.xml", "categories": ["tech"]},
-    {"id": "bbcworld", "name": "BBC World", "url": "https://feeds.bbci.co.uk/news/world/rss.xml", "categories": ["world"]},
-    {"id": "aljazeera", "name": "Al Jazeera", "url": "https://www.aljazeera.com/xml/rss/all.xml", "categories": ["world"]},
-    {"id": "skyworld", "name": "Sky News", "url": "https://feeds.skynews.com/feeds/rss/world.xml", "categories": ["world"]},
-    {"id": "guardianworld", "name": "The Guardian", "url": "https://www.theguardian.com/world/rss", "categories": ["world"]},
-    {"id": "bbcsport", "name": "BBC Sport", "url": "https://feeds.bbci.co.uk/sport/rss.xml", "categories": ["sports"]},
-    {"id": "espn", "name": "ESPN", "url": "https://www.espn.com/espn/rss/news", "categories": ["sports"]},
-    {"id": "cnbc", "name": "CNBC", "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html", "categories": ["business"]},
-    {"id": "bbcbiz", "name": "BBC Business", "url": "https://feeds.bbci.co.uk/news/business/rss.xml", "categories": ["business"]},
-    {"id": "nasa", "name": "NASA", "url": "https://www.nasa.gov/rss/dyn/breaking_news.rss", "categories": ["science"]},
-    {"id": "sciencedaily", "name": "ScienceDaily", "url": "https://www.sciencedaily.com/rss/all.xml", "categories": ["science"]},
-    {"id": "bbcsci", "name": "BBC Science", "url": "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml", "categories": ["science"]},
-    {"id": "bbcnews_health", "name": "BBC Health", "url": "https://feeds.bbci.co.uk/news/health/rss.xml", "categories": ["health"]},
+    {"id": "ann", "name": "Anime News Network", "url": "https://www.animenewsnetwork.com/newsfeed/rss.xml", "types": ["anime"]},
+    {"id": "animecorner", "name": "Anime Corner", "url": "https://animecorner.me/feed/", "types": ["anime"]},
+    {"id": "animeherald", "name": "Anime Herald", "url": "https://animeherald.com/feed/", "types": ["anime"]},
+    {"id": "animesenpai", "name": "Anime Senpai", "url": "https://animesenpai.net/feed/", "types": ["anime"]},
+    {"id": "crunchyroll", "name": "Crunchyroll News", "url": "https://www.crunchyroll.com/newsrss", "types": ["anime"]},
+    {"id": "variety", "name": "Variety", "url": "https://variety.com/feed/", "types": ["movies", "series"]},
+    {"id": "deadline", "name": "Deadline", "url": "https://deadline.com/feed/", "types": ["movies", "series"]},
+    {"id": "thr", "name": "The Hollywood Reporter", "url": "https://www.hollywoodreporter.com/feed/", "types": ["movies", "series"]},
+    {"id": "screenrant", "name": "Screen Rant", "url": "https://screenrant.com/feed/", "types": ["movies", "series"]},
+    {"id": "collider", "name": "Collider", "url": "https://collider.com/feed/", "types": ["movies", "series"]},
+    {"id": "movieweb", "name": "MovieWeb", "url": "https://movieweb.com/feed/", "types": ["movies", "series"]},
+    {"id": "slashfilm", "name": "SlashFilm", "url": "https://www.slashfilm.com/feed/", "types": ["movies"]},
+    {"id": "firstshowing", "name": "FirstShowing", "url": "https://www.firstshowing.net/feed/", "types": ["movies"]},
+    {"id": "indiewire", "name": "IndieWire", "url": "https://www.indiewire.com/feed/", "types": ["movies", "series"]},
+    {"id": "comicbook", "name": "ComicBook", "url": "https://comicbook.com/feed/", "types": ["movies", "series"]},
+    {"id": "tvline", "name": "TVLine", "url": "https://www.tvline.com/feed/", "types": ["series"]},
+    {"id": "soompi", "name": "Soompi", "url": "https://www.soompi.com/feed", "types": ["series"], "force_country": "korean"},
+    {"id": "koreaboo", "name": "Koreaboo", "url": "https://www.koreaboo.com/feed/", "types": ["series"], "force_country": "korean"},
+    {"id": "dramabeans", "name": "Dramabeans", "url": "https://www.dramabeans.com/feed/", "types": ["series"], "force_country": "korean"},
 ]
 
-CATEGORIES: dict[str, str] = {
-    "all": "كل الأخبار",
-    "anime": "أنمي",
-    "movies": "أفلام",
-    "series": "مسلسلات",
-    "gaming": "ألعاب",
-    "tech": "تقنية",
-    "world": "العالم",
+TYPE_NAMES: dict[str, str] = {"anime": "أنمي", "movies": "أفلام", "series": "مسلسلات"}
+
+GENRE_NAMES: dict[str, str] = {
+    "isekai": "إيسيكاي",
+    "fantasy": "فانتازيا",
+    "action": "أكشن",
+    "adventure": "مغامرة",
+    "romance": "رومانسي",
+    "comedy": "كوميدي",
+    "drama": "دراما",
+    "horror": "رعب",
+    "scifi": "خيال علمي",
+    "slice_of_life": "حياة يومية",
     "sports": "رياضة",
-    "business": "اقتصاد",
-    "science": "علوم",
-    "health": "صحة",
+    "mecha": "ميكا",
+    "mystery": "غموض",
+    "thriller": "إثارة",
+    "supernatural": "خارق للطبيعة",
+    "school": "مدرسي",
+    "music": "موسيقى",
+    "historical": "تاريخي",
+    "crime": "جريمة",
+    "animation": "رسوم متحركة",
+    "family": "عائلي",
+    "war": "حرب",
+    "western": "غربي",
+    "musical": "غنائي",
+    "biography": "سيرة",
+    "shonen": "شونين",
+    "seinen": "سينين",
+    "shojo": "شوجو",
+    "idol": "آيدول",
+    "villainess": "شريرة",
+    "reincarnation": "تناسخ",
+}
+
+COUNTRY_NAMES: dict[str, str] = {
+    "korean": "كوري",
+    "japanese": "ياباني",
+    "chinese": "صيني",
+    "turkish": "تركي",
+    "thai": "تايلندي",
+    "arabic": "عربي",
+    "indian": "هندي",
+    "latin": "لاتيني",
+    "western": "أمريكي وأوروبي",
+}
+
+ANIME_ONLY_GENRES = {"isekai", "mecha", "slice_of_life", "shonen", "seinen", "shojo", "idol", "villainess", "reincarnation"}
+NOT_FOR_ANIME = {"crime", "biography", "western", "family", "musical"}
+
+GENRE_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "isekai": ("isekai", "reincarnated in another world", "transported to another world", "summoned to another world", "another world"),
+    "fantasy": ("fantasy", "magic", "magical", "dragon", "wizard", "witch", "sorcer", "kingdom", "demon lord", "fairy"),
+    "action": ("action", "fight", "battle", "combat", "warrior", "superhero"),
+    "adventure": ("adventure", "journey", "quest", "pirate", "treasure", "expedition"),
+    "romance": ("romance", "romantic", "love story", "dating", "crush", "falls in love", "rom-com", "romcom", "wedding", "marriage"),
+    "comedy": ("comedy", "comedic", "sitcom", "funny", "parody", "laugh"),
+    "drama": ("drama", "emotional", "tearjerker", "family saga"),
+    "horror": ("horror", "scary", "haunted", "ghost", "zombie", "slasher", "possession", "terrifying"),
+    "scifi": ("sci-fi", "science fiction", "sci fi", "space", "alien", "futuristic", "cyberpunk", "time travel", "robot", "android", "dystopian", "apocalypse"),
+    "slice_of_life": ("slice of life", "slice-of-life", "everyday life", "daily life", "cooking", "bakery"),
+    "sports": ("sports", "football", "soccer", "basketball", "baseball", "volleyball", "tennis", "boxer", "boxing", "athlete", "olympic"),
+    "mecha": ("mecha", "gundam", "giant robot", "mech pilot"),
+    "mystery": ("mystery", "detective", "whodunit", "investigation", "murder case", "clue"),
+    "thriller": ("thriller", "suspense", "serial killer", "kidnap", "chase"),
+    "supernatural": ("supernatural", "vampire", "werewolf", "demon", "spirit", "yokai", "curse", "exorcis", "goddess"),
+    "school": ("school", "high school", "classroom", "student council", "academy", "university", "college"),
+    "music": ("music", "band", "singer", "idol", "concert", "song", "musical"),
+    "historical": ("historical", "samurai", "edo period", "medieval", "victorian", "world war", "ancient", "period drama", "joseon", "sengoku"),
+    "crime": ("crime", "heist", "mafia", "gangster", "cartel", "cop", "police", "drug lord", "assassin"),
+    "animation": ("animated", "animation", "pixar", "disney animation", "stop-motion"),
+    "family": ("family", "kids", "children"),
+    "war": ("war", "soldier", "battlefield", "army", "military"),
+    "western": ("western", "cowboy", "outlaw", "frontier"),
+    "biography": ("biopic", "biography", "true story", "based on the life"),
+    "musical": ("broadway",),
+    "shonen": ("shonen", "shounen"),
+    "seinen": ("seinen",),
+    "shojo": ("shojo", "shoujo"),
+    "idol": ("idol", "vtuber"),
+    "villainess": ("villainess", "otome game", "otome"),
+    "reincarnation": ("reincarnated", "reincarnation", "reborn", "second life"),
+}
+
+COUNTRY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "korean": ("k-drama", "kdrama", "k drama", "korean", "korea", "seoul", "hangul", "hallyu"),
+    "japanese": ("j-drama", "jdrama", "japanese", "japan", "tokyo", "kyoto", "live-action", "j-pop", "shogun"),
+    "chinese": ("c-drama", "cdrama", "chinese", "china", "mandarin", "beijing", "xianxia", "wuxia", "shanghai", "douban"),
+    "turkish": ("turkish", "türkiye", "turkiye", "turkey", "istanbul", "dizi", "ottoman"),
+    "thai": ("thai", "thailand", "bangkok", "lakorn", "bl series"),
+    "arabic": ("arabic", "egyptian", "egypt", "ramadan", "khaleeji", "gulf", "saudi", "lebanese", "moroccan", "syrian drama"),
+    "indian": ("bollywood", "indian", "hindi", "mumbai", "tollywood", "kollywood"),
+    "latin": ("telenovela", "mexican", "mexico", "spanish-language", "colombian", "brazilian", "argentine", "latin american"),
 }
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -114,7 +184,6 @@ def _text(node: ET.Element, names: tuple[str, ...]) -> str:
         return ""
     if child.text:
         return _clean(child.text)
-    # Atom links carry the URL in an attribute.
     return ""
 
 
@@ -140,7 +209,12 @@ def _image(node: ET.Element) -> str | None:
             url = child.attrib.get("url") or child.attrib.get("href")
             medium = (child.attrib.get("medium") or "").lower()
             typ = (child.attrib.get("type") or "").lower()
-            if url and (medium == "image" or typ.startswith("image/") or tag in ("thumbnail",) or child.attrib.get("url", "").lower().endswith((".jpg", ".jpeg", ".png", ".webp"))):
+            if url and (
+                medium == "image"
+                or typ.startswith("image/")
+                or tag == "thumbnail"
+                or url.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+            ):
                 return url.strip()
     for child in node.iter():
         tag = child.tag.split("}", 1)[-1].lower()
@@ -149,6 +223,42 @@ def _image(node: ET.Element) -> str | None:
             if url and (child.attrib.get("type") or "").startswith("image/"):
                 return url.strip()
     return None
+
+
+_SERIES_HINTS = (
+    "series", "season", "episode", "tv show", "tv series", "limited series",
+    "renewed", "cancelled", "canceled", "premiere date", "episodes", "showrunner",
+    "midseason", "finale", "k-drama", "kdrama", "c-drama", "j-drama", "telenovela",
+)
+
+
+def _detect_type(source: dict[str, Any], text: str) -> str | None:
+    types = source["types"]
+    if len(types) == 1:
+        return types[0]
+    if "series" in types and any(hint in text for hint in _SERIES_HINTS):
+        return "series"
+    if "movies" in types:
+        return "movies"
+    return types[0]
+
+
+def classify(text: str, news_type: str, source: dict[str, Any]) -> tuple[list[str], str | None]:
+    lowered = " " + text.lower() + " "
+    genres = [g for g, words in GENRE_KEYWORDS.items() if any(w in lowered for w in words)]
+    if news_type == "anime":
+        genres = [g for g in genres if g not in NOT_FOR_ANIME]
+    else:
+        genres = [g for g in genres if g not in ANIME_ONLY_GENRES]
+    country: str | None = source.get("force_country")
+    if country is None and news_type in ("movies", "series"):
+        for code, words in COUNTRY_KEYWORDS.items():
+            if any(w in lowered for w in words):
+                country = code
+                break
+        if country is None:
+            country = "western"
+    return genres, country
 
 
 def parse_feed(content: bytes, source: dict[str, Any], per_feed: int = 12) -> list[dict[str, Any]]:
@@ -167,6 +277,11 @@ def parse_feed(content: bytes, source: dict[str, Any], per_feed: int = 12) -> li
             continue
         summary = _text(node, ("description", "summary", "content", "encoded"))
         published = _text(node, ("pubdate", "published", "updated", "date"))
+        text = f"{title} {summary}"
+        news_type = _detect_type(source, text.lower())
+        if news_type is None:
+            continue
+        genres, country = classify(text, news_type, source)
         items.append(
             {
                 "title": title,
@@ -174,8 +289,11 @@ def parse_feed(content: bytes, source: dict[str, Any], per_feed: int = 12) -> li
                 "link": link,
                 "source": source["id"],
                 "source_name": source["name"],
-                "categories": list(source["categories"]),
-                "category": source["categories"][0],
+                "type": news_type,
+                "type_name": TYPE_NAMES[news_type],
+                "genres": genres,
+                "country": country,
+                "country_name": COUNTRY_NAMES.get(country) if country else None,
                 "published": _parse_date(published),
                 "summary": summary[:320],
                 "image": _image(node),
@@ -231,22 +349,75 @@ class NewsService:
                 self._fetched_at = now
             return self._items
 
+    def _filters(self, everything: list[dict[str, Any]]) -> dict[str, Any]:
+        types: dict[str, int] = {}
+        genres: dict[str, dict[str, int]] = {t: {} for t in TYPE_NAMES}
+        countries: dict[str, dict[str, int]] = {t: {} for t in ("movies", "series")}
+        for item in everything:
+            t = item["type"]
+            types[t] = types.get(t, 0) + 1
+            for g in item["genres"]:
+                genres[t][g] = genres[t].get(g, 0) + 1
+            if t in countries and item.get("country"):
+                countries[t][item["country"]] = countries[t].get(item["country"], 0) + 1
+
+        def as_list(counter: dict[str, int], names: dict[str, str], exclude: set[str] = set()) -> list[dict[str, Any]]:
+            entries = [
+                {"id": key, "name": names[key], "count": count}
+                for key, count in counter.items()
+                if key in names and key not in exclude
+            ]
+            entries.sort(key=lambda e: e["count"], reverse=True)
+            return entries
+
+        return {
+            "types": [
+                {"id": "all", "name": "كل الأخبار", "count": len(everything)},
+                *[
+                    {"id": t, "name": TYPE_NAMES[t], "count": types.get(t, 0)}
+                    for t in ("anime", "movies", "series")
+                ],
+            ],
+            "anime": {"genres": as_list(genres["anime"], GENRE_NAMES)},
+            "movies": {
+                "genres": as_list(genres["movies"], GENRE_NAMES, ANIME_ONLY_GENRES),
+                "countries": as_list(countries["movies"], COUNTRY_NAMES),
+            },
+            "series": {
+                "genres": as_list(genres["series"], GENRE_NAMES, ANIME_ONLY_GENRES),
+                "countries": as_list(countries["series"], COUNTRY_NAMES),
+            },
+        }
+
     async def get(
         self,
-        category: str | None = None,
+        news_type: str | None = None,
+        genre: str | None = None,
+        country: str | None = None,
         limit: int = 40,
         refresh: bool = False,
         translate: bool = True,
     ) -> dict[str, Any]:
-        cat = (category or "all").strip().lower()
-        if cat not in CATEGORIES:
-            cat = "all"
+        typ = (news_type or "all").strip().lower()
+        if typ not in ("all", "anime", "movies", "series"):
+            typ = "all"
+        gen = (genre or "").strip().lower() or None
+        if gen and gen not in GENRE_NAMES:
+            gen = None
+        ctry = (country or "").strip().lower() or None
+        if ctry and ctry not in COUNTRY_NAMES:
+            ctry = None
         everything = await self._load(refresh=refresh)
-        if cat == "all":
-            pool = everything
-        else:
-            pool = [i for i in everything if cat in i["categories"]]
+        pool = everything
+        if typ != "all":
+            pool = [i for i in pool if i["type"] == typ]
+        if gen:
+            pool = [i for i in pool if gen in i["genres"]]
+        if ctry:
+            pool = [i for i in pool if i.get("country") == ctry]
         selected = [dict(i) for i in pool[:limit]]
+        for item in selected:
+            item["genre_names"] = [GENRE_NAMES[g] for g in item["genres"] if g in GENRE_NAMES]
         if translate and selected:
             try:
                 translated = await self.translate_service.translate_batch(
@@ -256,19 +427,14 @@ class NewsService:
                     item["title_ar"] = out.get("translation") or ""
             except Exception:
                 pass
-        counts: dict[str, int] = {}
-        for item in everything:
-            for name in item["categories"]:
-                counts[name] = counts.get(name, 0) + 1
         return {
-            "category": cat,
-            "categories": [
-                {"id": key, "name": label, "count": (len(everything) if key == "all" else counts.get(key, 0))}
-                for key, label in CATEGORIES.items()
-            ],
+            "type": typ,
+            "genre": gen,
+            "country": ctry,
             "sources": len(SOURCES),
             "total": len(pool),
             "count": len(selected),
             "updated_at": int(self._fetched_at),
+            "filters": self._filters(everything),
             "items": selected,
         }

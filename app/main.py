@@ -942,12 +942,14 @@ def create_app(
 
     @app.get("/news")
     async def news(
-        category: str = Query(default="all", max_length=24),
+        type: str = Query(default="all", max_length=24),
+        genre: str | None = Query(default=None, max_length=32),
+        country: str | None = Query(default=None, max_length=32),
         limit: int = Query(default=40, ge=1, le=120),
         refresh: bool = Query(default=False),
         translate: bool = Query(default=True),
     ) -> dict[str, Any]:
-        return await news_service.get(category=category, limit=limit, refresh=refresh, translate=translate)
+        return await news_service.get(news_type=type, genre=genre, country=country, limit=limit, refresh=refresh, translate=translate)
 
     @app.get("/schedule", response_model=ScheduleResponse)
     async def schedule(
