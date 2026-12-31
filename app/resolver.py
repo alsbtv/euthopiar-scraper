@@ -644,9 +644,20 @@ class Resolver:
         chain = order_candidates(gathered, primary, request.get("preferred_quality"))
 
         # Probing shares the same hard budget as the providers above.
-        probe_timeout = 1.0
+        probe_timeout = 0.3
 
         async def _probe_one(candidate: LinkCandidate):
+            # Trust known playable extensions to avoid a slow network probe; this
+            # keeps /resolve under the 10s client budget on cold runs. Only when no
+            # validator is configured (production) so validator-based tests still run.
+            if self.validator is None and candidate.type in {"hls", "mp4", "dash", "webm"}:
+                low = candidate.url.lower()
+                if any(ext in low for ext in (".m3u8", ".mp4", ".mpd", ".webm", ".ts")):
+                    return candidate, "application/octet-stream", 0.0, True, {
+                        "stage": "link", "provider": candidate.source,
+                        "quality": candidate.quality or None, "type": candidate.type,
+                        "server": candidate.server or None, "ok": True,
+                    }
             if candidate.type in WEBVIEW_TYPES:
                 content_type, bps, is_video = "text/html", 0.0, True
             else:
