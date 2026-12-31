@@ -23,7 +23,7 @@ def export_cache(catalog: UnifiedCatalog, path: str | Path) -> dict[str, Any]:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     counts = {table: 0 for table in TABLES}
-    with gzip.open(path, "wt", encoding="utf-8", compresslevel=9) as handle:
+    with gzip.open(path, "wt", encoding="utf-8", compresslevel=6) as handle:
         handle.write(json.dumps({"version": 2, "tables": list(TABLES), "generated_at": now_iso()}) + "\n")
         for table in TABLES:
             offset = 0

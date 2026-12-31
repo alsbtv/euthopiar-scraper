@@ -7,8 +7,10 @@ it at startup when the local SQLite cache is empty.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -66,16 +68,33 @@ def upload_snapshot(path: str | Path, token: str | None = None, repo: str | None
     for asset in release.get("assets") or []:
         if asset.get("name") == name:
             _request(f"{api}/releases/assets/{asset['id']}", token, method="DELETE")
-    with open(path, "rb") as handle:
-        data = handle.read()
-    status, body = _request(
-        f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets?name={name}",
-        token,
-        method="POST",
-        data=data,
-        headers={"Content-Type": "application/gzip", "Content-Length": str(len(data))},
-    )
+    # Stream the file so a big snapshot never sits in memory on a small instance.
+    size = path.stat().st_size
+    upload_url = f"/repos/{repo}/releases/{release_id}/assets?name={urllib.parse.quote(name)}"
+    conn = http.client.HTTPSConnection("uploads.github.com", 443, timeout=600)
+    try:
+        conn.putrequest("POST", upload_url)
+        for header, value in (
+            ("Authorization", f"Bearer {token}"),
+            ("Accept", "application/vnd.github+json"),
+            ("User-Agent", "euthopiar-scraper"),
+            ("Content-Type", "application/gzip"),
+            ("Content-Length", str(size)),
+        ):
+            conn.putheader(header, value)
+        conn.endheaders()
+        with open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(1 << 20)
+                if not chunk:
+                    break
+                conn.send(chunk)
+        response = conn.getresponse()
+        status = response.status
+        body = response.read()
+    finally:
+        conn.close()
     if status not in (200, 201):
         return {"uploaded": False, "error": f"upload failed: {status} {body[:200]!r}"}
     asset = json.loads(body)
-    return {"uploaded": True, "repo": repo, "tag": tag, "name": name, "bytes": len(data), "url": asset.get("browser_download_url")}
+    return {"uploaded": True, "repo": repo, "tag": tag, "name": name, "bytes": size, "url": asset.get("browser_download_url")}
