@@ -417,8 +417,34 @@ class AssistantService:
         if getattr(self.settings, "openrouter_api_key", None):
             candidates.append(("openrouter", "api", self.settings.openrouter_api_key, self.settings.openrouter_base_url, self.settings.openrouter_model))
 
+        # Keyless free providers keep the assistant alive when the DeepSeek
+        # web session is signed out or rate-limited.
+        candidates.append(("freeai", "freeai", None, None, None))
+
         for name, kind, key, base, model in candidates:
             try:
+                if kind == "freeai":
+                    data = await asyncio.wait_for(
+                        free_chat(
+                            llm_messages,
+                            proxy=getattr(self.settings, "proxy", None),
+                            timeout=25.0,
+                            require_arabic=True,
+                        ),
+                        timeout=40.0,
+                    )
+                    reply = str(data.get("reply") or "").strip()
+                    tc = self._parse_tool_calls(reply, None)
+                    out_reply = "" if tc else reply
+                    return {
+                        "reply": out_reply,
+                        "tool_calls": tc,
+                        "model": data.get("model") or "",
+                        "provider": data.get("provider") or name,
+                        "usage": data.get("usage") or {},
+                        "disabled": False,
+                        "fallback_errors": errors,
+                    }
                 if kind == "web":
                     from .deepseek_web import chat_async
 
