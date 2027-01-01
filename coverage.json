@@ -1,35 +1,35 @@
 {
- "generated_at": "2027-01-01T05:03:28Z",
- "total": 1568,
- "classified": 1568,
+ "generated_at": "2027-01-01T14:26:35Z",
+ "total": 1569,
+ "classified": 1569,
  "unclassified": 0,
  "complete": true,
  "by_classification": {
-  "js": 708,
+  "js": 709,
   "kotlin": 844,
   "extractor": 6,
   "dead": 10
  },
  "by_status": {
-  "ok": 1558,
+  "ok": 1559,
   "failed": 9,
   "proxy_required": 1
  },
  "by_kind": {
-  "stremio": 327,
+  "stremio": 328,
   "js_scraper": 395,
   "aniyomi": 844,
   "extractor": 2
  },
  "by_execution": {
-  "remote_addon": 316,
+  "remote_addon": 317,
   "server": 398,
   "none": 10,
   "device": 844
  },
  "by_classification_status": {
   "js": {
-   "ok": 708
+   "ok": 709
   },
   "dead": {
    "failed": 9,
@@ -295,10 +295,10 @@
    "name": "Age Ratings",
    "kind": "stremio",
    "repo_url": "https://72059fbbd1e5-stremio-addon-age-ratings.baby-beamup.club/manifest.json",
-   "classification": "dead",
-   "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 504 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-504/\",\"",
-   "execution": "none",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
    "probe": null
   },
   {
@@ -13675,10 +13675,10 @@
    "name": "Kinopoisk рейтинг",
    "kind": "stremio",
    "repo_url": "https://rating-kinopoisk.onrender.com/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 503",
+   "execution": "none",
    "probe": null
   },
   {
@@ -14848,7 +14848,7 @@
   {
    "id": "itm_6ed95207263104ce879b631e",
    "addon_id": "com.multisub.addon",
-   "name": "MultiSub — AI Subtitle Translator & Dual Subtitles",
+   "name": "MultiSub — Subtitle Translator & Dual Subtitles",
    "kind": "stremio",
    "repo_url": "https://www.multisub.org/manifest.json",
    "classification": "js",
@@ -15043,6 +15043,18 @@
    "name": "Nebula Sports",
    "kind": "stremio",
    "repo_url": "https://sports.nebulapro.xyz/sports/i/free/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
+   "id": "itm_8b2b909d578c07179cb54b67",
+   "addon_id": "community.nebulastreams",
+   "name": "NebulaStreams",
+   "kind": "stremio",
+   "repo_url": "https://nebulastreams.onrender.com/manifest.json",
    "classification": "js",
    "status": "ok",
    "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
@@ -16869,7 +16881,7 @@
    "repo_url": "https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json",
    "classification": "dead",
    "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15000 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15001 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
    "execution": "none",
    "probe": null
   },
