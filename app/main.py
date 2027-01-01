@@ -166,6 +166,8 @@ def create_app(
             startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
         try:
             startup["purged"] = catalog.purge_excluded()
+            if (startup["purged"] or {}).get("purged"):
+                db.set_meta("cache_autosave_dirty", "1")
             startup["media_types"] = catalog.normalize_media_types()
             startup["localized"] = catalog.backfill_localization()
         except Exception as exc:  # pragma: no cover - defensive

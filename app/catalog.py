@@ -38,6 +38,7 @@ EXCLUDED_MEDIA_TYPES = (
     "jav",
     "porn",
     "audiobook",
+    "radio",
     "other",
 )
 _EXCLUDED_SQL = "(" + ", ".join(f"'{value}'" for value in EXCLUDED_MEDIA_TYPES) + ")"
@@ -464,7 +465,20 @@ class UnifiedCatalog:
             "running": bool(self._task and not self._task.done()),
             "seeded_at": self.db.get_meta("cache_seeded_at"),
             "last_error": self.db.get_meta("cache_last_error"),
+            "snapshot_works": self.db.get_meta("cache_snapshot_works"),
+            "autosave_every": self.settings.cache_autosave_every,
+            "autosave": self._autosave_info(),
         }
+
+    def _autosave_info(self) -> dict[str, Any]:
+        raw = self.db.get_meta("cache_autosave_status") or ""
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return {"raw": raw}
+        return data if isinstance(data, dict) else {}
 
     def list_works(
         self,
@@ -808,6 +822,9 @@ class UnifiedCatalog:
                 continue
             if result["processed"] == 0:
                 idle_rounds += 1
+                # Save whatever is left once the queue drains, so the last partial
+                # batch of new works is never lost on a restart.
+                await self._maybe_autosave()
                 await asyncio.sleep(min(300, 20 * idle_rounds))
                 if not self.settings.cache_keep_warm and idle_rounds >= 3:
                     return
@@ -824,6 +841,11 @@ class UnifiedCatalog:
         if every <= 0:
             return
         try:
+            import time as _time
+
+            next_try = float(self.db.get_meta("cache_autosave_next_try") or 0)
+            if next_try and _time.time() < next_try:
+                return
             total = int(self._scalar("SELECT COUNT(*) FROM works") or 0)
             raw = self.db.get_meta("cache_snapshot_works")
             if raw is None or raw == "":
@@ -833,7 +855,12 @@ class UnifiedCatalog:
             last_saved = int(raw or 0)
         except Exception:  # pragma: no cover - defensive
             return
-        if total < last_saved or total - last_saved < every:
+        if total < last_saved:
+            # Catalog shrank (excluded types purged): rebase so saving resumes.
+            self.db.set_meta("cache_snapshot_works", str(total))
+            last_saved = total
+        dirty = self.db.get_meta("cache_autosave_dirty") == "1"
+        if not dirty and total - last_saved < every:
             return
         self._autosaving = True
         self.paused = True
@@ -856,13 +883,25 @@ class UnifiedCatalog:
             if remote.get("uploaded"):
                 saved = int(self._scalar("SELECT COUNT(*) FROM works") or 0)
                 self.db.set_meta("cache_snapshot_works", str(saved))
+                self.db.set_meta("cache_autosave_next_try", "")
+                self.db.set_meta("cache_autosave_dirty", "")
                 status["works_saved"] = saved
+            else:
+                import time as _time
+
+                self.db.set_meta("cache_autosave_next_try", str(_time.time() + 1800))
             try:
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
         except Exception as exc:  # pragma: no cover - defensive
             status["error"] = f"{type(exc).__name__}: {exc}"
+            try:
+                import time as _time
+
+                self.db.set_meta("cache_autosave_next_try", str(_time.time() + 1800))
+            except Exception:
+                pass
         finally:
             gc.collect()
             status["finished_at"] = now_iso()

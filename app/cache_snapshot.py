@@ -105,4 +105,7 @@ def load_cache(catalog: UnifiedCatalog, path: str | Path, force: bool = False) -
             pending[table] = []
     flush()
     catalog.db.set_meta("cache_snapshot_generated_at", str(header.get("generated_at") or ""))
+    # Autosave counts new works from the snapshot we just loaded, so the first
+    # save happens exactly ``cache_autosave_every`` works after a restart.
+    catalog.db.set_meta("cache_snapshot_works", str(inserted.get("works", 0)))
     return {"loaded": True, "rows": inserted, "path": str(path)}
