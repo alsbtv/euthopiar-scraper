@@ -1,38 +1,38 @@
 {
- "generated_at": "2026-12-31T23:05:59Z",
- "total": 1557,
- "classified": 1557,
+ "generated_at": "2027-01-01T05:03:28Z",
+ "total": 1568,
+ "classified": 1568,
  "unclassified": 0,
  "complete": true,
  "by_classification": {
-  "js": 698,
+  "js": 708,
   "kotlin": 844,
   "extractor": 6,
-  "dead": 9
+  "dead": 10
  },
  "by_status": {
-  "ok": 1548,
-  "failed": 8,
+  "ok": 1558,
+  "failed": 9,
   "proxy_required": 1
  },
  "by_kind": {
-  "stremio": 316,
+  "stremio": 327,
   "js_scraper": 395,
   "aniyomi": 844,
   "extractor": 2
  },
  "by_execution": {
-  "remote_addon": 306,
+  "remote_addon": 316,
   "server": 398,
-  "none": 9,
+  "none": 10,
   "device": 844
  },
  "by_classification_status": {
   "js": {
-   "ok": 698
+   "ok": 708
   },
   "dead": {
-   "failed": 8,
+   "failed": 9,
    "proxy_required": 1
   },
   "kotlin": {
@@ -295,10 +295,10 @@
    "name": "Age Ratings",
    "kind": "stremio",
    "repo_url": "https://72059fbbd1e5-stremio-addon-age-ratings.baby-beamup.club/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 504 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-504/\",\"",
+   "execution": "none",
    "probe": null
   },
   {
@@ -513,7 +513,7 @@
    "repo_url": "https://altyazi-stremio.online/manifest.json",
    "classification": "dead",
    "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15000 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15001 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
    "execution": "none",
    "probe": null
   },
@@ -11419,10 +11419,10 @@
    "name": "Bharat Binge",
    "kind": "stremio",
    "repo_url": "https://bharat-binge.semi-column.workers.dev/manifest.json",
-   "classification": "dead",
-   "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 429 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/\",\"title\":\"E",
-   "execution": "none",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
    "probe": null
   },
   {
@@ -11930,6 +11930,18 @@
    "probe": null
   },
   {
+   "id": "itm_3f5746360a63f8cbbcfb751e",
+   "addon_id": "org.crunch.addon",
+   "name": "Crunch",
+   "kind": "stremio",
+   "repo_url": "https://stremio-crunch-addon.onrender.com/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
    "id": "itm_20d4a9c6113df261be14be5c",
    "addon_id": "ctgmovies",
    "name": "CTGMovies",
@@ -12083,6 +12095,18 @@
    "status": "ok",
    "reason": "Nuvio/Euthopiar JS scraper; runs on the server",
    "execution": "server",
+   "probe": null
+  },
+  {
+   "id": "itm_e58b3860eee8daab2752711b",
+   "addon_id": "com.tapframe.dcaddon",
+   "name": "DC Universe",
+   "kind": "stremio",
+   "repo_url": "https://addon-dc-cq85.onrender.com/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
    "probe": null
   },
   {
@@ -13130,6 +13154,18 @@
    "probe": null
   },
   {
+   "id": "itm_b07291f9e38d418e5d5b64de",
+   "addon_id": "community.heartio",
+   "name": "Heartio",
+   "kind": "stremio",
+   "repo_url": "https://heartio-ydud.onrender.com/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
    "id": "itm_4551bf834b0e1e7d164e1f80",
    "addon_id": "heb-subs-premium",
    "name": "Heb Subs Premium",
@@ -13238,6 +13274,18 @@
    "probe": null
   },
   {
+   "id": "itm_7186ff09534d35d6c1c9791a",
+   "addon_id": "org.hianime.streams",
+   "name": "HiAnime Streams",
+   "kind": "stremio",
+   "repo_url": "https://streamio-hianime.onrender.com/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
    "id": "itm_2eb38dac43537d0ea896cb06",
    "addon_id": "hindmoviez",
    "name": "HindMoviez",
@@ -13271,6 +13319,18 @@
    "status": "ok",
    "reason": "Nuvio/Euthopiar JS scraper; runs on the server",
    "execution": "server",
+   "probe": null
+  },
+  {
+   "id": "itm_95b0d1cb6b786a569ce8aeb4",
+   "addon_id": "community.hebrew-ai-subs",
+   "name": "idk subs",
+   "kind": "stremio",
+   "repo_url": "https://hebrew-subtitles-addon.onrender.com/ai/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
    "probe": null
   },
   {
@@ -13411,10 +13471,10 @@
    "name": "InMax",
    "kind": "stremio",
    "repo_url": "https://inmax-tmv.onrender.com/manifest.json",
-   "classification": "dead",
-   "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 503 This service has been suspended by its owner.",
-   "execution": "none",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
    "probe": null
   },
   {
@@ -13874,6 +13934,18 @@
    "probe": null
   },
   {
+   "id": "itm_9cbbff930e92b657795278a9",
+   "addon_id": "com.du.magneto",
+   "name": "Magneto",
+   "kind": "stremio",
+   "repo_url": "https://magneto-jnv5.onrender.com/v1/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
    "id": "itm_f3640522087f715a1afb5219",
    "addon_id": "com.magyar.tv.live",
    "name": "Magyar TV",
@@ -13891,10 +13963,10 @@
    "name": "Maine News",
    "kind": "stremio",
    "repo_url": "https://a0da031547f5-stremio-mainelocalnews.baby-beamup.club/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 504 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-504/\",\"",
+   "execution": "none",
    "probe": null
   },
   {
@@ -14011,6 +14083,18 @@
    "name": "Marquee",
    "kind": "stremio",
    "repo_url": "https://addons.zrk.app/marquee/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
+   "id": "itm_d9e594b41faee7e23c343d97",
+   "addon_id": "com.joaogonp.marveladdon",
+   "name": "Marvel",
+   "kind": "stremio",
+   "repo_url": "https://addon-marvel.onrender.com/manifest.json",
    "classification": "js",
    "status": "ok",
    "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
@@ -14870,6 +14954,18 @@
    "probe": null
   },
   {
+   "id": "itm_b593bd39e131610029275d19",
+   "addon_id": "org.naitor.online",
+   "name": "naiTor",
+   "kind": "stremio",
+   "repo_url": "https://naitor.onrender.com/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
    "id": "itm_2b2f37063d33248c55679b41",
    "addon_id": "nakios",
    "name": "Nakios",
@@ -14923,6 +15019,18 @@
    "name": "NapiProjekt Addon",
    "kind": "stremio",
    "repo_url": "https://napiprojekt-stremio-addon.duckdns.org/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
+   "id": "itm_b150fde3123859536fed31a3",
+   "addon_id": "com.skoruppa.napisy24-stremio-addon",
+   "name": "Napisy24 Addon",
+   "kind": "stremio",
+   "repo_url": "https://napisy24-stremio.top/manifest.json",
    "classification": "js",
    "status": "ok",
    "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
@@ -16094,6 +16202,18 @@
    "probe": null
   },
   {
+   "id": "itm_744d0581c43d89d957bdfe34",
+   "addon_id": "com.starwars.addon",
+   "name": "Star Wars Universe",
+   "kind": "stremio",
+   "repo_url": "https://addon-star-wars-u9e3.onrender.com/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
    "id": "itm_ee3f3253220e2ca05ddacb9c",
    "addon_id": "com.stremio.stashdb",
    "name": "StashDB - Easynews",
@@ -16411,10 +16531,10 @@
    "name": "Stremio Stream Store",
    "kind": "stremio",
    "repo_url": "https://stremio-stream-store.vercel.app/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 402 error",
+   "execution": "none",
    "probe": null
   },
   {
@@ -16627,6 +16747,18 @@
    "name": "Subtito",
    "kind": "stremio",
    "repo_url": "https://subtito.com/manifest.json",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
+   "probe": null
+  },
+  {
+   "id": "itm_e3d1655dd9b1de328f9dce1b",
+   "addon_id": "com.supreme.railway.addon",
+   "name": "SUPREME",
+   "kind": "stremio",
+   "repo_url": "https://sup-nyp1.onrender.com/manifest.json",
    "classification": "js",
    "status": "ok",
    "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
