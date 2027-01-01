@@ -1,38 +1,38 @@
 {
- "generated_at": "2027-01-01T14:26:35Z",
- "total": 1569,
- "classified": 1569,
+ "generated_at": "2027-01-01T23:12:26Z",
+ "total": 1568,
+ "classified": 1568,
  "unclassified": 0,
  "complete": true,
  "by_classification": {
-  "js": 709,
+  "js": 703,
   "kotlin": 844,
   "extractor": 6,
-  "dead": 10
+  "dead": 15
  },
  "by_status": {
-  "ok": 1559,
-  "failed": 9,
+  "ok": 1553,
+  "failed": 14,
   "proxy_required": 1
  },
  "by_kind": {
-  "stremio": 328,
+  "stremio": 327,
   "js_scraper": 395,
   "aniyomi": 844,
   "extractor": 2
  },
  "by_execution": {
-  "remote_addon": 317,
+  "remote_addon": 311,
   "server": 398,
-  "none": 10,
+  "none": 15,
   "device": 844
  },
  "by_classification_status": {
   "js": {
-   "ok": 709
+   "ok": 703
   },
   "dead": {
-   "failed": 9,
+   "failed": 14,
    "proxy_required": 1
   },
   "kotlin": {
@@ -11419,10 +11419,10 @@
    "name": "Bharat Binge",
    "kind": "stremio",
    "repo_url": "https://bharat-binge.semi-column.workers.dev/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 429 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/\",\"title\":\"E",
+   "execution": "none",
    "probe": null
   },
   {
@@ -13538,18 +13538,6 @@
    "probe": null
   },
   {
-   "id": "itm_063c72ba945575ccc1042441",
-   "addon_id": "jackettio.elfhosted.com",
-   "name": "Jackettio | ElfHosted",
-   "kind": "stremio",
-   "repo_url": "https://jackettio.elfhosted.com/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
-   "probe": null
-  },
-  {
    "id": "itm_449201bc52969474cb4f583a",
    "addon_id": "com.blaumath.007collection",
    "name": "James Bond 007 Collection (Official)",
@@ -13675,10 +13663,10 @@
    "name": "Kinopoisk рейтинг",
    "kind": "stremio",
    "repo_url": "https://rating-kinopoisk.onrender.com/manifest.json",
-   "classification": "dead",
-   "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 503",
-   "execution": "none",
+   "classification": "js",
+   "status": "ok",
+   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
+   "execution": "remote_addon",
    "probe": null
   },
   {
@@ -14863,10 +14851,10 @@
    "name": "Music Concerts",
    "kind": "stremio",
    "repo_url": "https://7a82163c306e-stremio-concerts.baby-beamup.club/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 504 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-504/\",\"",
+   "execution": "none",
    "probe": null
   },
   {
@@ -15031,10 +15019,10 @@
    "name": "Napisy24 Addon",
    "kind": "stremio",
    "repo_url": "https://napisy24-stremio.top/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15000 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
+   "execution": "none",
    "probe": null
   },
   {
@@ -15055,10 +15043,10 @@
    "name": "NebulaStreams",
    "kind": "stremio",
    "repo_url": "https://nebulastreams.onrender.com/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 503",
+   "execution": "none",
    "probe": null
   },
   {
@@ -16881,7 +16869,7 @@
    "repo_url": "https://94c8cb9f702d-tmdb-addon.baby-beamup.club/manifest.json",
    "classification": "dead",
    "status": "failed",
-   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15001 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: network error: Timeout: Failed to perform, curl: (28) Operation timed out after 15000 milliseconds with 0 bytes received. See https://curl.se/libcurl/c/libcurl-errors.html first for mo",
    "execution": "none",
    "probe": null
   },
@@ -18031,10 +18019,10 @@
    "name": "WATCHO",
    "kind": "stremio",
    "repo_url": "https://watcho3.rafaelzioneverest.workers.dev/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 429 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/\",\"title\":\"E",
+   "execution": "none",
    "probe": null
   },
   {
@@ -18343,10 +18331,10 @@
    "name": "Ytztvio",
    "kind": "stremio",
    "repo_url": "https://ytztvio.galacticcapsule.workers.dev/manifest.json",
-   "classification": "js",
-   "status": "ok",
-   "reason": "Stremio/Nuvio addon manifest (JS ecosystem); remote HTTP addon",
-   "execution": "remote_addon",
+   "classification": "dead",
+   "status": "failed",
+   "reason": "JS/Stremio addon is dead: repository fetch failed: HTTP 429 {\"type\":\"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/\",\"title\":\"E",
+   "execution": "none",
    "probe": null
   },
   {
