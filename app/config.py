@@ -110,6 +110,8 @@ class Settings:
     cache_max_attempts: int = field(default_factory=lambda: max(1, _int("CACHE_MAX_ATTEMPTS", 3)))
     cache_meta_budget: int = field(default_factory=lambda: max(0, _int("CACHE_META_BUDGET", 300)))
     cache_max_skip: int = field(default_factory=lambda: max(0, _int("CACHE_MAX_SKIP", 200000)))
+    cache_autosave_every: int = field(default_factory=lambda: max(0, _int("CACHE_AUTOSAVE_EVERY", 5000)))
+    cache_autosave_enabled: bool = field(default_factory=lambda: _bool("CACHE_AUTOSAVE_ENABLED", True))
     cache_snapshot_url: str | None = field(default_factory=lambda: os.getenv("CACHE_SNAPSHOT_URL") or None)
 
     # Production sources & resolver

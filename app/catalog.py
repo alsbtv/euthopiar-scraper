@@ -291,6 +291,7 @@ class UnifiedCatalog:
         self.settings = settings
         self._task: asyncio.Task[Any] | None = None
         self._stop = False
+        self._autosaving = False
         self.ensure_schema()
 
     # --------------------------------------------------------------- storage
@@ -812,7 +813,65 @@ class UnifiedCatalog:
                     return
             else:
                 idle_rounds = 0
+                await self._maybe_autosave()
                 await asyncio.sleep(0.02)
+
+    async def _maybe_autosave(self) -> None:
+        """Save and upload a fresh snapshot every ``cache_autosave_every`` new works."""
+        if self._autosaving or not self.settings.cache_autosave_enabled:
+            return
+        every = int(self.settings.cache_autosave_every or 0)
+        if every <= 0:
+            return
+        try:
+            total = int(self._scalar("SELECT COUNT(*) FROM works") or 0)
+            raw = self.db.get_meta("cache_snapshot_works")
+            if raw is None or raw == "":
+                # First run after loading a snapshot: remember where we started.
+                self.db.set_meta("cache_snapshot_works", str(total))
+                return
+            last_saved = int(raw or 0)
+        except Exception:  # pragma: no cover - defensive
+            return
+        if total < last_saved or total - last_saved < every:
+            return
+        self._autosaving = True
+        self.paused = True
+        started = now_iso()
+        status: dict[str, Any] = {"started_at": started, "works_before": total}
+        try:
+            import gc
+
+            from .cache_snapshot import export_cache
+            from .remote_snapshot import upload_snapshot
+
+            tmp_path = self.settings.cache_snapshot_path.with_suffix(".export.json.gz")
+            await asyncio.sleep(0.5)
+            exported = await asyncio.to_thread(export_cache, self, tmp_path)
+            status["export"] = exported
+            remote = await asyncio.to_thread(
+                upload_snapshot, tmp_path, name=self.settings.cache_snapshot_path.name
+            )
+            status["remote"] = remote
+            if remote.get("uploaded"):
+                saved = int(self._scalar("SELECT COUNT(*) FROM works") or 0)
+                self.db.set_meta("cache_snapshot_works", str(saved))
+                status["works_saved"] = saved
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        except Exception as exc:  # pragma: no cover - defensive
+            status["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            gc.collect()
+            status["finished_at"] = now_iso()
+            try:
+                self.db.set_meta("cache_autosave_status", json.dumps(status))
+            except Exception:
+                pass
+            self.paused = False
+            self._autosaving = False
 
     async def run_batch(self, batch: int | None = None, meta_budget: int | None = None) -> dict[str, Any]:
         """Process one bounded batch of queued tasks."""

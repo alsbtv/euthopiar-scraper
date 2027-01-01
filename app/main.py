@@ -146,16 +146,24 @@ def create_app(
                 db._conn.commit()
         except Exception:
             pass
+        # The freshest snapshot lives on the release asset; prefer it over the
+        # copy that ships in the repo, so a restart never rolls the catalog back.
+        downloaded: dict[str, Any] | None = None
+        if settings.cache_snapshot_url:
+            try:
+                downloaded = download_snapshot(settings.cache_snapshot_url, settings.cache_snapshot_path)
+                startup["cache_snapshot_download"] = downloaded
+            except Exception as exc:  # pragma: no cover - defensive
+                downloaded = None
+                startup["cache_snapshot_download"] = {"downloaded": False, "error": f"{type(exc).__name__}: {exc}"}
         try:
-            startup["cache_snapshot"] = load_cache(catalog, settings.cache_snapshot_path)
+            startup["cache_snapshot"] = load_cache(
+                catalog,
+                settings.cache_snapshot_path,
+                force=bool(downloaded and downloaded.get("downloaded")),
+            )
         except Exception as exc:  # pragma: no cover - defensive
             startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
-        if settings.cache_snapshot_url and not catalog._scalar("SELECT COUNT(*) FROM works"):  # noqa: SLF001
-            try:
-                startup["cache_snapshot_download"] = download_snapshot(settings.cache_snapshot_url, settings.cache_snapshot_path)
-                startup["cache_snapshot"] = load_cache(catalog, settings.cache_snapshot_path, force=True)
-            except Exception as exc:  # pragma: no cover - defensive
-                startup["cache_snapshot_download"] = {"downloaded": False, "error": f"{type(exc).__name__}: {exc}"}
         try:
             startup["purged"] = catalog.purge_excluded()
             startup["media_types"] = catalog.normalize_media_types()

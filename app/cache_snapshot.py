@@ -26,18 +26,22 @@ def export_cache(catalog: UnifiedCatalog, path: str | Path) -> dict[str, Any]:
     with gzip.open(path, "wt", encoding="utf-8", compresslevel=6) as handle:
         handle.write(json.dumps({"version": 2, "tables": list(TABLES), "generated_at": now_iso()}) + "\n")
         for table in TABLES:
-            offset = 0
+            # Keyset pagination: walk rowid forward so pages stay small and fast
+            # even with hundreds of thousands of rows.
+            last_rowid = 0
             while True:
                 rows = catalog._rows(  # noqa: SLF001 - intentional exporter
-                    f"SELECT * FROM {table} ORDER BY rowid LIMIT ? OFFSET ?", (BATCH, offset)
+                    f"SELECT rowid AS _rid, * FROM {table} WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                    (last_rowid, BATCH),
                 )
                 if not rows:
                     break
                 for row in rows:
+                    last_rowid = int(row.pop("_rid", last_rowid) or last_rowid)
                     handle.write(json.dumps({"t": table, "r": row}, ensure_ascii=False, separators=(",", ":")))
                     handle.write("\n")
                 counts[table] += len(rows)
-                offset += BATCH
+                rows = None
     return {"path": str(path), "bytes": path.stat().st_size, "rows": counts}
 
 
