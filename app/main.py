@@ -375,12 +375,29 @@ def create_app(
         q: str | None = Query(default=None, max_length=200),
         query: str | None = Query(default=None, max_length=200),
         media_type: str | None = Query(default=None, max_length=20),
+        year: int | None = Query(default=None, ge=1900, le=2100),
+        year_min: int | None = Query(default=None, ge=1900, le=2100),
+        year_max: int | None = Query(default=None, ge=1900, le=2100),
+        genre: str | None = Query(default=None, max_length=60),
+        min_rating: float | None = Query(default=None, ge=0, le=10),
+        sort: str | None = Query(default=None, max_length=20, description="rating | year | newest"),
         limit: int = Query(default=20, ge=1, le=200),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         _wake_catalog()
         q = q or query
-        result = catalog.list_works(q=q, media_type=media_type, limit=limit, offset=offset)
+        result = catalog.list_works(
+            q=q,
+            media_type=media_type,
+            limit=limit,
+            offset=offset,
+            year=year,
+            year_min=year_min,
+            year_max=year_max,
+            genre=genre,
+            min_rating=min_rating,
+            sort=sort,
+        )
         await _localize_rows(result["works"], budget=4.0, limit=10)
         return result
 

@@ -471,6 +471,12 @@ class UnifiedCatalog:
         media_type: str | None = None,
         limit: int = 20,
         offset: int = 0,
+        year: int | None = None,
+        year_min: int | None = None,
+        year_max: int | None = None,
+        genre: str | None = None,
+        min_rating: float | None = None,
+        sort: str | None = None,
     ) -> dict[str, Any]:
         clauses: list[str] = [f"media_type NOT IN {_EXCLUDED_SQL}"]
         params: list[Any] = []
@@ -488,10 +494,37 @@ class UnifiedCatalog:
             wanted = normalize_media_type(media_type)
             clauses.append(f"{_TYPE_EXPR} = ?")
             params.append(wanted)
+        if year is not None:
+            clauses.append("year = ?")
+            params.append(int(year))
+        if year_min is not None:
+            clauses.append("year >= ?")
+            params.append(int(year_min))
+        if year_max is not None:
+            clauses.append("year <= ?")
+            params.append(int(year_max))
+        if genre:
+            g = genre.strip().strip('%').lower()
+            if g:
+                like = f'%"{g}"%'
+                clauses.append(
+                    "(LOWER(genres) LIKE ? OR LOWER(genres_ar) LIKE ? OR LOWER(genres_en) LIKE ?)"
+                )
+                params.extend([like, like, like])
+        if min_rating is not None:
+            clauses.append("rating IS NOT NULL AND rating >= ?")
+            params.append(float(min_rating))
+        order_sql = "popularity DESC, rating DESC, sources_count DESC, updated_at DESC"
+        if sort == "rating":
+            order_sql = "(rating IS NULL), rating DESC, popularity DESC, sources_count DESC"
+        elif sort == "year":
+            order_sql = "(year IS NULL), year DESC, rating DESC, popularity DESC"
+        elif sort == "newest":
+            order_sql = "updated_at DESC, (year IS NULL), year DESC"
         where = f"WHERE {' AND '.join(clauses)}"
         total = self._scalar(f"SELECT COUNT(*) FROM works {where}", params) or 0
         rows = self._rows(
-            f"SELECT * FROM works {where} ORDER BY popularity DESC, rating DESC, sources_count DESC, updated_at DESC LIMIT ? OFFSET ?",
+            f"SELECT * FROM works {where} ORDER BY {order_sql} LIMIT ? OFFSET ?",
             [*params, int(limit), int(offset)],
         )
         if not rows and q and offset == 0:
