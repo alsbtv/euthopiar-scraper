@@ -125,60 +125,76 @@ def create_app(
                 error="interrupted by service restart",
             )
 
-        # Turso (source of truth) -> local SQLite cache (from snapshot) at startup.
-        startup: dict[str, Any] = {"turso": None, "snapshot": None}
-        if turso is not None and turso.enabled:
-            try:
-                startup["turso"] = await turso.hydrate(db)
-            except Exception as exc:
-                startup["turso"] = {"enabled": True, "hydrated": False, "error": f"{type(exc).__name__}: {exc}"}
-        startup["snapshot"] = load_snapshot_into_db(db, settings.snapshot_path)
+        # Catalogue hydration is heavy (downloads and parses a ~70 MB snapshot).
+        # It must never block the event loop, or the platform sees no open port
+        # and kills the deploy during the port scan. Load it in the background.
+        startup: dict[str, Any] = {"turso": None, "snapshot": None, "phase": "loading"}
         app.state.startup = startup
 
-        scanner.sync_seed_repos()
-        try:
-            db.purge_embed_resolver_cache()
-        except Exception:
-            pass
-        try:
-            with db._lock:
-                db._conn.execute("DELETE FROM resolver_cache")
-                db._conn.commit()
-        except Exception:
-            pass
-        # The freshest snapshot lives on the release asset; prefer it over the
-        # copy that ships in the repo, so a restart never rolls the catalog back.
-        downloaded: dict[str, Any] | None = None
-        if settings.cache_snapshot_url:
+        def _load_catalogue() -> None:
             try:
-                downloaded = download_snapshot(settings.cache_snapshot_url, settings.cache_snapshot_path)
-                startup["cache_snapshot_download"] = downloaded
+                startup["snapshot"] = load_snapshot_into_db(db, settings.snapshot_path)
+                try:
+                    scanner.sync_seed_repos()
+                except Exception:
+                    pass
+                try:
+                    db.purge_embed_resolver_cache()
+                except Exception:
+                    pass
+                try:
+                    with db._lock:
+                        db._conn.execute("DELETE FROM resolver_cache")
+                        db._conn.commit()
+                except Exception:
+                    pass
+                # The freshest snapshot lives on the release asset; prefer it over
+                # the copy that ships in the repo, so a restart never rolls back.
+                downloaded: dict[str, Any] | None = None
+                if settings.cache_snapshot_url:
+                    try:
+                        downloaded = download_snapshot(settings.cache_snapshot_url, settings.cache_snapshot_path)
+                        startup["cache_snapshot_download"] = downloaded
+                    except Exception as exc:  # pragma: no cover - defensive
+                        downloaded = None
+                        startup["cache_snapshot_download"] = {"downloaded": False, "error": f"{type(exc).__name__}: {exc}"}
+                try:
+                    startup["cache_snapshot"] = load_cache(
+                        catalog,
+                        settings.cache_snapshot_path,
+                        force=bool(downloaded and downloaded.get("downloaded")),
+                    )
+                except Exception as exc:  # pragma: no cover - defensive
+                    startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
+                try:
+                    startup["purged"] = catalog.purge_excluded()
+                    if (startup["purged"] or {}).get("purged"):
+                        db.set_meta("cache_autosave_dirty", "1")
+                    startup["media_types"] = catalog.normalize_media_types()
+                    startup["localized"] = catalog.backfill_localization()
+                except Exception as exc:  # pragma: no cover - defensive
+                    startup["normalize"] = {"error": f"{type(exc).__name__}: {exc}"}
+                try:
+                    startup["catalog_seed"] = catalog.seed_tasks()
+                except Exception as exc:  # pragma: no cover - defensive
+                    startup["catalog_seed"] = {"error": f"{type(exc).__name__}: {exc}"}
+                startup["phase"] = "ready"
+                if settings.cache_worker_enabled:
+                    catalog.kick()
             except Exception as exc:  # pragma: no cover - defensive
-                downloaded = None
-                startup["cache_snapshot_download"] = {"downloaded": False, "error": f"{type(exc).__name__}: {exc}"}
-        try:
-            startup["cache_snapshot"] = load_cache(
-                catalog,
-                settings.cache_snapshot_path,
-                force=bool(downloaded and downloaded.get("downloaded")),
-            )
-        except Exception as exc:  # pragma: no cover - defensive
-            startup["cache_snapshot"] = {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
-        try:
-            startup["purged"] = catalog.purge_excluded()
-            if (startup["purged"] or {}).get("purged"):
-                db.set_meta("cache_autosave_dirty", "1")
-            startup["media_types"] = catalog.normalize_media_types()
-            startup["localized"] = catalog.backfill_localization()
-        except Exception as exc:  # pragma: no cover - defensive
-            startup["normalize"] = {"error": f"{type(exc).__name__}: {exc}"}
-        try:
-            startup["catalog_seed"] = catalog.seed_tasks()
-        except Exception as exc:  # pragma: no cover - defensive
-            startup["catalog_seed"] = {"error": f"{type(exc).__name__}: {exc}"}
-        if settings.cache_worker_enabled:
-            catalog.kick()
-        tasks: list[asyncio.Task[Any]] = []
+                startup["phase"] = "error"
+                startup["error"] = f"{type(exc).__name__}: {exc}"
+
+        async def _hydrate() -> None:
+            startup["phase"] = "turso"
+            if turso is not None and turso.enabled:
+                try:
+                    startup["turso"] = await turso.hydrate(db)
+                except Exception as exc:
+                    startup["turso"] = {"enabled": True, "hydrated": False, "error": f"{type(exc).__name__}: {exc}"}
+            await asyncio.to_thread(_load_catalogue)
+
+        tasks: list[asyncio.Task[Any]] = [asyncio.create_task(_hydrate())]
         if settings.background_scan:
             tasks.append(asyncio.create_task(_periodic_scan()))
         if settings.auto_scan_on_start:
