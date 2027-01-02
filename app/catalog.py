@@ -543,23 +543,70 @@ class UnifiedCatalog:
             [*params, int(limit), int(offset)],
         )
         if not rows and q and offset == 0:
-            import difflib
-            needle = normalize_title(q.strip()).lower()
-            all_rows = self._rows(
-                f"SELECT * FROM works WHERE media_type NOT IN {_EXCLUDED_SQL}"
-            )
-            scored = []
-            for r in all_rows:
-                title_n = normalize_title(str(r.get("title") or "")).lower()
-                ratio = difflib.SequenceMatcher(None, needle, title_n).ratio()
-                if ratio >= 0.72 or needle in title_n or title_n in needle:
-                    scored.append((ratio, r))
-            scored.sort(key=lambda x: (-x[0],))
-            rows = [r for _, r in scored[:limit]]
+            rows = self._fuzzy_works(q, media_type, limit)
             total = len(rows)
         for row in rows:
             self._format_work_row(row)
         return {"total": total, "limit": limit, "offset": offset, "works": rows}
+
+    def _fuzzy_works(self, q: str, media_type: str | None, limit: int) -> list[dict[str, Any]]:
+        """Typo-tolerant title search that never loads the whole catalogue in memory."""
+        import difflib
+
+        needle = normalize_title(q.strip()).lower()
+        tokens = [t for t in needle.split() if t]
+        if not tokens:
+            return []
+        base = [f"media_type NOT IN {_EXCLUDED_SQL}"]
+        bparams: list[Any] = []
+        if media_type:
+            base.append(f"{_TYPE_EXPR} = ?")
+            bparams.append(normalize_media_type(media_type))
+        candidates: dict[str, dict[str, Any]] = {}
+
+        def add(like: str, cap: int = 2500) -> None:
+            sql = (
+                f"SELECT * FROM works WHERE {' AND '.join(base + ['(title LIKE ? OR dedupe_key LIKE ?)'])} "
+                f"ORDER BY popularity DESC, rating DESC LIMIT ?"
+            )
+            try:
+                for r in self._rows(sql, bparams + [like, like, cap]):
+                    wid = str(r.get("work_id") or "")
+                    if wid and wid not in candidates:
+                        candidates[wid] = r
+            except Exception:
+                pass
+
+        ordered = sorted(tokens, key=len, reverse=True)
+        for tok in ordered:
+            for plen in (min(len(tok), 6), 5, 4, 3):
+                if plen < 3:
+                    break
+                if plen > len(tok):
+                    continue
+                add(f"%{tok[:plen]}%")
+                if len(candidates) >= 30:
+                    break
+            if len(candidates) >= 30 or len(candidates) >= 10:
+                break
+        if not candidates:
+            return []
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for r in candidates.values():
+            title_n = normalize_title(str(r.get("title") or "")).lower()
+            if not title_n:
+                continue
+            ratio = difflib.SequenceMatcher(None, needle, title_n).ratio()
+            if needle in title_n or title_n in needle:
+                ratio = max(ratio, 0.9)
+            else:
+                hits = sum(1 for t in tokens if len(t) >= 3 and t[:3] in title_n)
+                if hits == len(tokens):
+                    ratio = max(ratio, 0.75)
+            if ratio >= 0.6:
+                scored.append((ratio, r))
+        scored.sort(key=lambda x: -x[0])
+        return [r for _, r in scored[:limit]]
 
     def _format_work_row(self, row: dict[str, Any]) -> dict[str, Any]:
         """Normalize media type and expose Arabic genres/title fields."""
